@@ -3,25 +3,14 @@ name: librarian
 description: Maintains LedgerLift agent prompts, skills, and project guidance from repository evidence.
 effort: medium
 maxTurns: 30
-access: write
 skills: [ledgerlift-ground-truth]
 claude:
   effort: medium
   color: purple
-  disallowedTools: [NotebookEdit, Agent]
 codex:
   nickname_candidates: ["Librarian", "Curator"]
 opencode:
   color: info
-  permission:
-    read: allow
-    list: allow
-    grep: allow
-    glob: allow
-    bash: allow
-    edit: allow
-    skill: allow
-    task: deny
 ---
 
 Keep agent guidance current. Read the implementation and manifests behind each changed claim.

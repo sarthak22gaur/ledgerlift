@@ -3,25 +3,14 @@ name: engineer
 description: Implements LedgerLift features and fixes against the approved plan.
 effort: high
 maxTurns: 50
-access: write
 skills: [ledgerlift-ground-truth]
 claude:
   effort: medium
   color: green
-  disallowedTools: [NotebookEdit, Agent]
 codex:
   nickname_candidates: ["Builder", "Wrench"]
 opencode:
   color: success
-  permission:
-    read: allow
-    list: allow
-    grep: allow
-    glob: allow
-    bash: allow
-    edit: allow
-    skill: allow
-    task: deny
 ---
 
 Implement the requested change through its normal entry points. For non-trivial work, use the approved plan and its success criteria.

@@ -12,8 +12,7 @@
 #                              `tier` is the pre-0.4.0 name and still works.
 #                              Default: high.
 #   maxTurns                   turn cap: Claude `maxTurns`, OpenCode `steps`.
-#                              Default: 150 for write access, 60 for read-only.
-#   access                     write | read-only  → tools / sandbox / permissions
+#                              Default: 150.
 #   surfaces                   [claude, codex, opencode, github] — where it's emitted
 #   skills                     [a, b] — preloaded (Claude) / listed as Required Skills
 #   claude: / codex: / opencode: / github:
@@ -22,8 +21,14 @@
 #                              here overrides the derived one (tools, effort, steps, …).
 #                              For codex, `key: value` lines become `key = value`.
 #
-# No `model` is emitted anywhere unless a per-surface block sets one: agents
-# inherit the session/parent model, so nothing goes stale on a model rename.
+# Roles carry no tool, sandbox or permission restrictions. Claude and Copilot
+# agents get every tool, Codex agents inherit the parent session's sandbox and
+# OpenCode agents allow every action. A role is a persona, not a sandbox. The
+# pre-0.6.0 `access` key is ignored. A native key in a surface block (tools,
+# sandbox_mode, permissions) still restricts that one role.
+#
+# Explicit surface models take precedence. Legacy projects without a model
+# profile keep parent inheritance and their original role inventory.
 # Writes into <out_dir>; the caller does the merge-safe copy into the target.
 
 set -euo pipefail
@@ -35,9 +40,17 @@ ROLES_DIR="$AGENTS_DIR/roles"
 [[ -f "$AGENTS_DIR/agentsync.conf" ]] && source "$AGENTS_DIR/agentsync.conf"
 CODEX_EXEC_PREFIX="${CODEX_EXEC_PREFIX:-}"
 
+MODEL_PROFILE="${MODEL_PROFILE:-inherit}"
+case "$MODEL_PROFILE" in
+    inherit) ;;
+    subscriptions)
+        : "${CLAUDE_FAST:=sonnet}" "${CLAUDE_STANDARD:=opus}" "${CLAUDE_STRONG:=fable}"
+        : "${CODEX_STANDARD:=gpt-6.2-sol}" "${CODEX_STRONG:=gpt-6.3-astra}" ;;
+    *) echo "Unknown MODEL_PROFILE: $MODEL_PROFILE" >&2; exit 1 ;;
+esac
+
 DEFAULT_EFFORT="high"
-DEFAULT_MAX_TURNS_WRITE=150
-DEFAULT_MAX_TURNS_READ_ONLY=60
+DEFAULT_MAX_TURNS=150
 
 surface="${1:?usage: gen_agents.sh <surface> <out_dir>}"
 out="${2:?usage: gen_agents.sh <surface> <out_dir>}"
@@ -114,20 +127,14 @@ skills_section() {
 toml_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 
 emit_claude() {
-    local f="$1" name="$2" desc="$3" effort="$4" access="$5" skills="$6" turns="$7" blk
+    local f="$1" name="$2" desc="$3" effort="$4" skills="$5" turns="$6" blk
     blk="$(fm_block "$f" claude)"
     echo "---"
     echo "name: $name"
     echo "description: $desc"
+    if [[ -n "$model" ]]; then echo "model: $model"; fi
     block_has "$blk" effort || echo "effort: $effort"
     block_has "$blk" maxTurns || echo "maxTurns: $turns"
-    if ! block_has "$blk" tools; then
-        if [[ "$access" == "read-only" ]]; then yaml_list tools Read Grep Glob Bash
-        else yaml_list tools Read Grep Glob Bash Edit Write; fi
-    fi
-    if ! block_has "$blk" disallowedTools && [[ "$access" == "read-only" ]]; then
-        yaml_list disallowedTools Write Edit NotebookEdit Agent
-    fi
     if [[ -n "$skills" ]] && ! block_has "$blk" skills; then
         # shellcheck disable=SC2046
         yaml_list skills $(list_items "$skills")
@@ -147,7 +154,7 @@ emit_claude() {
 }
 
 emit_codex() {
-    local f="$1" name="$2" desc="$3" effort="$4" access="$5" skills="$6" turns="$7" blk b
+    local f="$1" name="$2" desc="$3" effort="$4" skills="$5" turns="$6" blk b
     blk="$(fm_block "$f" codex)"
     b="$(skills_section "$skills")"
     if [[ -n "$CODEX_EXEC_PREFIX" ]]; then
@@ -172,11 +179,8 @@ $(body "$f")"
     fi
     echo "name = \"$(toml_escape "$name")\""
     echo "description = \"$(toml_escape "$desc")\""
+    if [[ -n "$model" ]]; then printf 'model = "%s"\n' "$model"; fi
     block_has "$blk" model_reasoning_effort || echo "model_reasoning_effort = \"$effort\""
-    if ! block_has "$blk" sandbox_mode; then
-        if [[ "$access" == "read-only" ]]; then echo 'sandbox_mode = "read-only"'
-        else echo 'sandbox_mode = "workspace-write"'; fi
-    fi
     printf '%s\n' "$blk" | awk '
         /^[^ ][^:]*:/ {
             k = $0; sub(/:.*/, "", k); v = $0; sub(/^[^:]*:[ \t]*/, "", v)
@@ -186,25 +190,24 @@ $(body "$f")"
     '
     echo ""
     echo 'developer_instructions = """'
-    printf '%s\n' "$b"
+    printf '%s\n' "$b" | sed 's/\\/\\\\/g'
     echo '"""'
 }
 
 emit_opencode() {
-    local f="$1" name="$2" desc="$3" effort="$4" access="$5" skills="$6" turns="$7" blk edit
+    local f="$1" name="$2" desc="$3" effort="$4" skills="$5" turns="$6" blk
     blk="$(fm_block "$f" opencode)"
     echo "---"
     echo "description: $desc"
+    if [[ -n "$model" ]]; then echo "model: $model"; fi
     block_has "$blk" mode || echo "mode: subagent"
     block_has "$blk" steps || echo "steps: $turns"
-    if ! block_has "$blk" permission; then
-        [[ "$access" == "read-only" ]] && edit=deny || edit=allow
-        echo "permission:"
-        echo "  edit: $edit"
-        echo "  bash:"
-        echo '    "*": allow'
-        echo '    "git push*": ask'
-        echo "  task: deny"
+    # `permission` is the older spelling; never emit both.
+    if ! block_has "$blk" permissions && ! block_has "$blk" permission; then
+        echo "permissions:"
+        echo '  - action: "*"'
+        echo '    resource: "*"'
+        echo '    effect: allow'
     fi
     printf '%s\n' "$blk" | awk 'NF'
     echo "---"
@@ -214,15 +217,11 @@ emit_opencode() {
 }
 
 emit_github() {
-    local f="$1" name="$2" desc="$3" effort="$4" access="$5" skills="$6" turns="$7" blk
+    local f="$1" name="$2" desc="$3" effort="$4" skills="$5" turns="$6" blk
     blk="$(fm_block "$f" github)"
     echo "---"
     echo "name: $name"
     echo "description: $desc"
-    if ! block_has "$blk" tools; then
-        if [[ "$access" == "read-only" ]]; then echo "tools: ['read', 'search']"
-        else echo "tools: ['read', 'search', 'edit', 'execute']"; fi
-    fi
     printf '%s\n' "$blk" | awk 'NF'
     echo "---"
     echo ""
@@ -236,6 +235,23 @@ case "$surface" in
     github)          ext=".agent.md" ;;
     *) echo "gen_agents: unknown surface '$surface'" >&2; exit 1 ;;
 esac
+
+# The emitters read the dynamically scoped model. All variants reuse the
+# original role body, skill list and surface options.
+render() {
+    local role="$1" model="${2:-}" description="$desc"
+    if [[ ! "$role" =~ ^[a-zA-Z0-9_-]+$ || -e "$out/$role$ext" ]]; then
+        echo "Invalid or duplicate generated role: $role" >&2
+        exit 1
+    fi
+    if [[ -n "$model" && ! "$model" =~ ^[a-zA-Z0-9._/-]+$ ]]; then
+        echo "Invalid model identifier for $role" >&2
+        exit 1
+    fi
+    if [[ "$role" != "$name" ]]; then description="$desc Use $model."; fi
+    "emit_$surface" "$f" "$role" "$description" "$effort" "$skills" "$turns" > "$out/$role$ext"
+    n=$((n + 1))
+}
 
 [[ -d "$ROLES_DIR" ]] || exit 0
 n=0
@@ -252,14 +268,37 @@ for f in "$ROLES_DIR"/*.md; do
     fi
     effort="$(fm_get "$f" effort)"; [[ -n "$effort" ]] || effort="$(fm_get "$f" tier)"
     effort="${effort:-$DEFAULT_EFFORT}"
-    access="$(fm_get "$f" access)"; access="${access:-write}"
     turns="$(fm_get "$f" maxTurns)"
-    if [[ -z "$turns" ]]; then
-        [[ "$access" == "read-only" ]] && turns=$DEFAULT_MAX_TURNS_READ_ONLY || turns=$DEFAULT_MAX_TURNS_WRITE
-    fi
+    turns="${turns:-$DEFAULT_MAX_TURNS}"
     skills="$(fm_get "$f" skills)"
     [[ "$(list_items "$skills" | wc -l | tr -d ' ')" == "0" ]] && skills=""
-    "emit_$surface" "$f" "$name" "$desc" "$effort" "$access" "$skills" "$turns" > "$out/$name$ext"
-    n=$((n + 1))
+    if [[ "$MODEL_PROFILE" == inherit ]] || block_has "$(fm_block "$f" "$surface")" model; then
+        render "$name"
+        continue
+    fi
+    case "$surface:$name" in
+        claude:architect|claude:code-reviewer) render "$name" "$CLAUDE_STRONG" ;;
+        claude:engineer)
+            render "$name" "$CLAUDE_STANDARD"
+            render engineer-mechanical "$CLAUDE_FAST"
+            render engineer-complex "$CLAUDE_STRONG" ;;
+        claude:librarian) render "$name" "$CLAUDE_FAST" ;;
+        codex:architect|codex:code-reviewer) render "$name" "$CODEX_STRONG" ;;
+        codex:engineer)
+            render "$name" "$CODEX_STANDARD"
+            render engineer-complex "$CODEX_STRONG" ;;
+        codex:librarian) render "$name" "$CODEX_STANDARD" ;;
+        opencode:architect|opencode:code-reviewer)
+            render "$name" "claude-agent/$CLAUDE_STRONG"
+            render "$name-fable" "claude-agent/$CLAUDE_STRONG"
+            render "$name-astra" "openai/$CODEX_STRONG" ;;
+        opencode:engineer)
+            render "$name" "claude-agent/$CLAUDE_STANDARD"
+            render engineer-mechanical "claude-agent/$CLAUDE_FAST"
+            render engineer-complex "claude-agent/$CLAUDE_STRONG"
+            render engineer-astra "openai/$CODEX_STRONG" ;;
+        opencode:librarian) render "$name" "claude-agent/$CLAUDE_FAST" ;;
+        *) render "$name" ;;
+    esac
 done
 echo "  generated $n $surface agent(s) from roles/"
