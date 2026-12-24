@@ -1,6 +1,6 @@
 ---
 name: grill-converge
-description: Harden a high-stakes plan before implementation by looping autonomous adversarial grills against in-place architect amendments until a round comes back clean, then gating once with an independent review from the other CLI. Use after a plan is written and before orchestrate, for contract-level, cross-repo, or hard-to-reverse work where one grill pass isn't enough.
+description: Harden a high-stakes plan before implementation by looping autonomous adversarial grills against in-place architect amendments until a round comes back clean, then gating once with an independent peer review. Use after a plan is written and before orchestrate, for contract-level, cross-repo, or hard-to-reverse work where one grill pass isn't enough.
 argument-hint: "[path to the plan file under review]"
 ---
 
@@ -17,9 +17,9 @@ architect (plan)  →  grill-converge (harden)  →  orchestrate (build)
 Start with the plan, the user’s settled decisions, and the criteria for convergence. Keep the user informed when a finding changes the plan or requires a decision.
 
 - **You drive; the architect amends.** You run the loop and consolidate findings. The `architect` agent edits the plan in place. You never edit the plan yourself, and engineers don't enter until `orchestrate`.
-- **A round is one grill plus one amendment.** Each round spawns exactly one grill subagent (the `code-reviewer`) running `grill-plan` in adversarial mode, followed by one architect amendment. If delegation is unavailable, perform one adversarial pass and report its findings and the review limitation. End there. When delegation is available, use a separate reviewer for independence. Name the spawn explicitly ("spawn the `code-reviewer` agent to grill this plan"), since Codex only delegates when told to. Don't run two engines every round. Parallel adversaries produce hypotheticals faster than they find defects.
+- **A round is one grill plus one amendment.** Unless the user explicitly requests both OpenCode reviewers for a round, each round spawns exactly one grill subagent (the `code-reviewer`) running `grill-plan` in adversarial mode, followed by one architect amendment. If delegation is unavailable, perform one adversarial pass and report its findings and the review limitation. End there. When delegation is available, use a separate reviewer for independence. Name the spawn explicitly ("spawn the `code-reviewer` agent to grill this plan"), since Codex only delegates when told to. Don't run two engines every round. Parallel adversaries produce hypotheticals faster than they find defects.
 - **Demand the report.** Tell the grill its findings must be its final message. If it stops mid-analysis, resume the same agent and ask for the write-up rather than treating the partial transcript as the result.
-- **The peer CLI runs once, at the end.** When the native loop comes back clean, run one independent grill with the *other* CLI as a convergence gate: Codex if you're in Claude, Claude headless if you're in Codex. Its bar-clearing findings get one final amendment, and then you're done. There's no second peer pass. If the peer finds something structural, escalate to the user.
+- **The peer review runs once, at the end.** When the native loop comes back clean, run one independent grill as a convergence gate. Use the opposite native model in OpenCode, Codex from Claude Code, or Claude Code from Codex. Its bar-clearing findings get one final amendment, and then you're done. There's no second peer pass. If the peer finds something structural, escalate to the user.
 - **Decided list in every prompt.** Decisions the user already settled are never reopened. Flag only a broken *technical handling* of one.
 - **Validate before folding.** Check every finding against the code (`path:line`) before it reaches the architect, and drop the ones that don't hold up.
 - **The defect bar governs severity** (the `scope-discipline` rule). BLOCKER and MAJOR need a trigger, an observable consequence, and `path:line` evidence. Downgrade anything that falls short, whatever the engine tagged it. Tell every grill that finding nothing blocking is a valid result, because manufacturing a MAJOR to justify a round is the failure mode to avoid.
@@ -34,11 +34,11 @@ Start with the plan, the user’s settled decisions, and the criteria for conver
 3. **Consolidate** (your job; don't delegate it) into `roundN-consolidated.md`: validate each finding against the code, deduplicate, re-apply the defect bar, classify each item as required, adjacent, or hypothetical, and rank what's left.
 4. **Amend.** Hand the consolidated list to the `architect`. For each item, it folds the fix into the plan in place (required items only), moves it to the Scope Candidates appendix, or adds a one-line `Rejected: <why>`. The plan stays implementation-ready after every pass.
 5. **Converge.** Zero bar-clearing BLOCKER/MAJOR means the native loop is clean. Otherwise loop to step 2. Fold one-line fixes without spinning a full round.
-6. **Peer gate (once).** Write a prompt file (role: skeptical principal engineer; task: find what's wrong or missing; inputs: the plan, context, decided list, and findings already addressed; output: a numbered BLOCKER / MAJOR / MINOR list with `path:line`; no edits). Then run the other CLI read-only:
-   - From Claude: `codex exec --model gpt-6.1-sol --sandbox read-only -o workspace/grill-<topic>/peer-gate.md - < <promptfile>`
-   - From Codex: `claude -p --model claude-opus-5-5 --tools Read,Grep,Glob < <promptfile> > workspace/grill-<topic>/peer-gate.md`
+6. **Peer gate (once).** Write a prompt file (role: skeptical principal engineer; task: find what's wrong or missing; inputs: the plan, context, decided list, and findings already addressed; output: a numbered BLOCKER / MAJOR / MINOR list with `path:line`; no edits). In OpenCode, use the opposite native reviewer if AGENTS.md lists one. In Claude Code or Codex, run the other CLI read-only:
+   - From Claude: `codex exec --model gpt-6.3-astra --sandbox read-only -o workspace/grill-<topic>/peer-gate.md - < <promptfile>`
+   - From Codex: `claude -p --model opus --tools "Read,Glob,Grep" --allowedTools "Read,Glob,Grep" < <promptfile> > workspace/grill-<topic>/peer-gate.md`
 
-   Run from the repo root and keep private data out of the prompt. Ask for source anchors and a clean report if there are no blocking findings. If the peer CLI is unavailable, report that the native review completed and the peer gate is pending. Stop without marking the plan converged.
+   Run from the repo root and keep private data out of the prompt. Ask for source anchors and a clean report if there are no blocking findings. If the peer reviewer is unavailable, report that the native review completed and the peer gate is pending. Never silently fall back to a different provider. Stop without marking the plan converged.
 
    Validate and re-apply the bar. If nothing clears it, you've converged. If something does, run one final architect amendment and verify it yourself against the plan. A peer finding that contradicts a decision or a non-goal is rejected outright.
 

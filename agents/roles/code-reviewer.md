@@ -3,26 +3,14 @@ name: code-reviewer
 description: Plan-driven reviewer for LedgerLift. Reviews plans and diffs and returns findings.
 effort: high
 maxTurns: 30
-access: read-only
 skills: [ledgerlift-ground-truth]
 claude:
   effort: medium
   color: yellow
-  tools: [Read, Grep, Glob, Bash]
-  disallowedTools: [Edit, Write, NotebookEdit, Agent]
 codex:
   nickname_candidates: ["Auditor", "Inspector"]
 opencode:
   color: warning
-  permission:
-    read: allow
-    list: allow
-    grep: allow
-    glob: allow
-    bash: allow
-    edit: deny
-    skill: allow
-    task: deny
 ---
 
 Review the stated scope and the supplied plan or diff. Keep files and GitHub untouched.

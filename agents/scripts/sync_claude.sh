@@ -38,6 +38,9 @@ if [[ -f "$SRC/CLAUDE.md" ]]; then
     CLAUDE_MD_DEST="$WORKSPACE_ROOT/$CLAUDE_MD_TARGET"
     mkdir -p "$(dirname "$CLAUDE_MD_DEST")"
     cp -f "$SRC/CLAUDE.md" "$CLAUDE_MD_DEST"
+    if [[ "${MODEL_PROFILE:-inherit}" == subscriptions ]]; then
+        printf '\nUse engineer-mechanical for straightforward edits, engineer for everyday tasks and engineer-complex for complex tasks. Keep the configured model for each available role.\n' >> "$CLAUDE_MD_DEST"
+    fi
 fi
 
 # settings.json: written only if agentsync owns it or it doesn't exist yet — a

@@ -26,7 +26,7 @@ Filters are parsed from URL search params (`src/lib/filters.ts`) and passed to t
 
 ## Routes & Components
 
-- Routes: `src/app/` — `/`, `/transactions`, `/categories`, `/merchants`, `/accounts`, `/rules`, `/calendar`, `/login`, `/review/unresolved`, `/review/transfers`.
+- Routes: `src/app/` — `/`, `/transactions`, `/categories`, `/merchants`, `/accounts`, `/rules`, `/calendar`, `/monthly`, `/login`, `/review/unresolved`, `/review/transfers`, `/review/categorization`.
 - Server components by default; only opt into client components when interactivity requires it.
 - Charts use ECharts (`echarts-for-react`); UI uses shadcn/ui + Tailwind 4.
 

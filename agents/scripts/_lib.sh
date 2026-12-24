@@ -44,7 +44,10 @@ sync_prune_owned() {
     if [[ -f "$manifest" ]]; then
         local prev name keep
         while IFS= read -r prev; do
-            [[ -n "$prev" ]] || continue
+            # Ownership is for direct entries only. Preserve links installed
+            # by another tool in place of a formerly generated entry.
+            case "$prev" in ""|.|..|*/*) continue ;; esac
+            [[ -L "$target/$prev" ]] && continue
             keep=0
             for name in ${owned[@]+"${owned[@]}"}; do
                 [[ "$name" == "$prev" ]] && { keep=1; break; }
@@ -60,6 +63,17 @@ sync_prune_owned() {
     fi
 }
 
+# New variants and local skills can collide with a user's existing definitions.
+can_sync_entry() {
+    local target="$1" name="$2"
+    if [[ ! -L "$target/$name" ]]; then
+        [[ ! -e "$target/$name" ]] && return 0
+        grep -Fqx -- "$name" "$target/$AGENTSYNC_MANIFEST" 2>/dev/null && return 0
+    fi
+    echo "  ! Preserving unmanaged $target/$name" >&2
+    return 1
+}
+
 # Merge-safe copy of regular files from a source dir into a target dir. Only
 # agentsync-owned files are pruned; foreign files are preserved. $3 is an
 # optional glob (default '*'); only regular files matching it are synced.
@@ -72,6 +86,7 @@ sync_dir_files() {
     if [[ -d "$src" ]]; then
         for f in "$src"/$glob; do
             [[ -f "$f" ]] || continue
+            can_sync_entry "$target" "$(basename "$f")" || continue
             names+=("$(basename "$f")")
         done
     fi
@@ -90,7 +105,10 @@ sync_dir_files() {
 stage_agents() {
     local surface="$1" verbatim="$2" glob="$3" stage f
     stage="$(mktemp -d "${TMPDIR:-/tmp}/agentsync-$surface.XXXXXX")"
-    bash "$SCRIPT_DIR/gen_agents.sh" "$surface" "$stage" >&2
+    if ! bash "$SCRIPT_DIR/gen_agents.sh" "$surface" "$stage" >&2; then
+        rm -rf "$stage"
+        return 1
+    fi
     if [[ -d "$verbatim" ]]; then
         for f in "$verbatim"/$glob; do
             [[ -f "$f" ]] && cp -f "$f" "$stage/"
@@ -161,6 +179,7 @@ sync_skills_normalized() {
         [[ -d "$d" && -f "$d/SKILL.md" ]] || continue
         is_delegator_skill "$d/SKILL.md" && continue
         name="$(basename "$d")"
+        can_sync_entry "$target" "$name" || continue
         [[ " ${owned[*]+${owned[*]}} " == *" $name "* ]] || owned+=("$name")
     done
     sync_prune_owned "$target" ${owned[@]+"${owned[@]}"}
@@ -188,6 +207,7 @@ sync_skill_dirs_verbatim() {
     if [[ -d "$src" ]]; then
         for d in "$src"/*; do
             [[ -d "$d" && -f "$d/SKILL.md" ]] || continue
+            can_sync_entry "$target" "$(basename "$d")" || continue
             names+=("$(basename "$d")")
         done
     fi

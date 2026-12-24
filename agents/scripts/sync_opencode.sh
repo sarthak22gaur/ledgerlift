@@ -21,11 +21,7 @@ stage="$(stage_agents opencode "$SRC/agents" '*.md')"
 sync_dir_files "$stage" "$TARGET/agents" '*.md'
 rm -rf "$stage"
 
-# OpenCode reads skills from .agents/skills/ (written by sync_codex.sh) and
-# AGENTS.md from the workspace root. Without the Codex surface, populate
-# .agents/skills/ here.
-if ! surface_enabled codex && [[ -d "$SKILLS_SRC" ]]; then
-    sync_skills_normalized "$SKILLS_SRC" "$WORKSPACE_ROOT/.agents/skills"
-fi
+# Local skills outrank similarly named global templates in OpenCode 2.
+sync_skills_normalized "$SKILLS_SRC" "$TARGET/skills" "$SRC/skills"
 
 echo "Synced .opencode/"
