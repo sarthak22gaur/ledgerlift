@@ -60,34 +60,14 @@ class Override:
     compiled: re.Pattern[str] | None = field(default=None, repr=False)
 
 
-def _load_yaml(path: Path) -> dict | list | None:
-    if not path.exists():
+def _load_yaml(path: Path | None) -> dict | list | None:
+    if path is None or not path.exists():
         return None
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
-def _merge_rule_lists(base: list[dict], user: list[dict]) -> list[dict]:
-    """User rules with the same id override base; new user ids are added."""
-    base_by_id = {r["id"]: r for r in base}
-    user_by_id = {r["id"]: r for r in user}
-    merged = {**base_by_id, **user_by_id}
-    return list(merged.values())
-
-
-def _load_layered_rules(base_path: Path, user_path: Path) -> list[dict]:
-    base_data = _load_yaml(base_path)
-    user_data = _load_yaml(user_path)
-
-    base_rules = base_data.get("rules", []) if isinstance(base_data, dict) else []
-    user_rules = user_data.get("rules", []) if isinstance(user_data, dict) else []
-
-    if base_rules and user_rules:
-        return _merge_rule_lists(base_rules, user_rules)
-    return user_rules or base_rules
-
-
-def _load_internal_counterparties(path: Path) -> set[str]:
+def _load_internal_counterparties(path: Path | None) -> set[str]:
     data = _load_yaml(path)
     if not isinstance(data, dict):
         return set()
@@ -269,17 +249,9 @@ class RuleEngine:
 
         if _merchant_rules_raw is not None:
             raw_mr = _merchant_rules_raw
-        elif merchant_rules_path:
+        else:
             mr_data = _load_yaml(merchant_rules_path)
             raw_mr = mr_data.get("rules", []) if isinstance(mr_data, dict) else []
-        else:
-            from ledgerlift.config import (  # noqa: PLC0415
-                CATEGORY_RULES_BASE_PATH,
-                MERCHANT_RULES_BASE_PATH,
-            )
-            from ledgerlift.config import RULES_DIR  # noqa: PLC0415
-            _user_merchant_path = RULES_DIR / "merchants.yaml"
-            raw_mr = _load_layered_rules(MERCHANT_RULES_BASE_PATH, _user_merchant_path)
 
         if raw_mr:
             self.merchant_rules = _compile_merchant_rules(raw_mr)
@@ -287,16 +259,9 @@ class RuleEngine:
 
         if _category_rules_raw is not None:
             raw_cr = _category_rules_raw
-        elif category_rules_path:
+        else:
             cr_data = _load_yaml(category_rules_path)
             raw_cr = cr_data.get("rules", []) if isinstance(cr_data, dict) else []
-        else:
-            from ledgerlift.config import (  # noqa: PLC0415
-                CATEGORY_RULES_BASE_PATH,
-                RULES_DIR,
-            )
-            _user_category_path = RULES_DIR / "categories.yaml"
-            raw_cr = _load_layered_rules(CATEGORY_RULES_BASE_PATH, _user_category_path)
 
         if raw_cr:
             self.category_rules = _compile_category_rules(raw_cr)
@@ -305,33 +270,21 @@ class RuleEngine:
         if _merchant_overrides_raw is not None:
             self.merchant_overrides = _compile_overrides(_merchant_overrides_raw)
         else:
-            mo_path = merchant_overrides_path
-            if mo_path is None:
-                from ledgerlift.config import RULES_DIR  # noqa: PLC0415
-                mo_path = RULES_DIR / "merchant_overrides.yaml"
-            mo_data = _load_yaml(mo_path)
+            mo_data = _load_yaml(merchant_overrides_path)
             if mo_data and isinstance(mo_data, dict):
                 self.merchant_overrides = _compile_overrides(mo_data.get("overrides", []))
 
         if _category_overrides_raw is not None:
             self.category_overrides = _compile_overrides(_category_overrides_raw)
         else:
-            co_path = category_overrides_path
-            if co_path is None:
-                from ledgerlift.config import RULES_DIR  # noqa: PLC0415
-                co_path = RULES_DIR / "category_overrides.yaml"
-            co_data = _load_yaml(co_path)
+            co_data = _load_yaml(category_overrides_path)
             if co_data and isinstance(co_data, dict):
                 self.category_overrides = _compile_overrides(co_data.get("overrides", []))
 
         if _internal_counterparties is not None:
             self.internal_counterparties = _internal_counterparties
         else:
-            ic_path = internal_counterparties_path
-            if ic_path is None:
-                from ledgerlift.config import RULES_DIR  # noqa: PLC0415
-                ic_path = RULES_DIR / "internal_counterparties.yaml"
-            self.internal_counterparties = _load_internal_counterparties(ic_path)
+            self.internal_counterparties = _load_internal_counterparties(internal_counterparties_path)
 
         if self.internal_counterparties:
             logger.info("Loaded %d internal counterparties", len(self.internal_counterparties))

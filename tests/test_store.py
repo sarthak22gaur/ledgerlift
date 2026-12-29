@@ -289,16 +289,14 @@ def _write_accounts_yaml(directory: Path, content: str) -> Path:
 
 
 def test_migrate_accounts_yaml_populates_table(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, paths
 ) -> None:
     """_migrate_accounts_yaml populates the accounts table from a valid YAML file."""
-    import ledgerlift.config as config_module
     from ledgerlift.store import _migrate_accounts_yaml, init_db, get_connection
 
-    rules_dir = tmp_path / "rules"
+    rules_dir = paths.rules
     rules_dir.mkdir()
     _write_accounts_yaml(rules_dir, _SAMPLE_ACCOUNTS_YAML)
-    monkeypatch.setattr(config_module, "RULES_DIR", rules_dir)
 
     db_file = tmp_path / "test.sqlite"
     init_db(db_file)
@@ -319,16 +317,14 @@ def test_migrate_accounts_yaml_populates_table(
 
 
 def test_migrate_accounts_yaml_idempotent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, paths
 ) -> None:
     """Calling init_db twice does not duplicate accounts rows."""
-    import ledgerlift.config as config_module
     from ledgerlift.store import init_db, get_connection
 
-    rules_dir = tmp_path / "rules"
+    rules_dir = paths.rules
     rules_dir.mkdir()
     _write_accounts_yaml(rules_dir, _SAMPLE_ACCOUNTS_YAML)
-    monkeypatch.setattr(config_module, "RULES_DIR", rules_dir)
 
     db_file = tmp_path / "test.sqlite"
     init_db(db_file)
@@ -340,16 +336,14 @@ def test_migrate_accounts_yaml_idempotent(
 
 
 def test_migrate_accounts_yaml_skipped_when_table_has_rows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, paths
 ) -> None:
     """If the accounts table already has rows, the YAML is NOT re-imported."""
-    import ledgerlift.config as config_module
     from ledgerlift.store import _migrate_accounts_yaml, init_db, get_connection
 
-    rules_dir = tmp_path / "rules"
+    rules_dir = paths.rules
     rules_dir.mkdir()
     _write_accounts_yaml(rules_dir, _SAMPLE_ACCOUNTS_YAML)
-    monkeypatch.setattr(config_module, "RULES_DIR", rules_dir)
 
     db_file = tmp_path / "test.sqlite"
     init_db(db_file)
@@ -363,7 +357,7 @@ def test_migrate_accounts_yaml_skipped_when_table_has_rows(
     conn.commit()
 
     # Now run the migration again — it should no-op because the table has 1 row
-    _migrate_accounts_yaml(conn)
+    _migrate_accounts_yaml(conn, rules_dir)
 
     count = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
     assert count == 1, (
@@ -373,16 +367,14 @@ def test_migrate_accounts_yaml_skipped_when_table_has_rows(
 
 
 def test_migrate_accounts_yaml_noop_when_file_missing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, paths
 ) -> None:
     """If accounts.yaml does not exist, init_db completes without error and leaves accounts empty."""
-    import ledgerlift.config as config_module
     from ledgerlift.store import init_db, get_connection
 
-    rules_dir = tmp_path / "rules"
+    rules_dir = paths.rules
     rules_dir.mkdir()
     # Do NOT write accounts.yaml
-    monkeypatch.setattr(config_module, "RULES_DIR", rules_dir)
 
     db_file = tmp_path / "test.sqlite"
     init_db(db_file)  # must not raise
@@ -573,34 +565,3 @@ def test_duplicate_ids_preserved_on_import(tmp_path: Path, monkeypatch: pytest.M
     assert len(rows) == 2, f"Both dominos rows must coexist; got {len(rows)}"
     rule_ids = {r["rule_id"] for r in rows}
     assert len(rule_ids) == 2, "Each row must have a distinct rule_id"
-
-
-def test_schema_version_mismatch_drops_all_tables(tmp_path: Path) -> None:
-    import sqlite3 as _sqlite3
-    from ledgerlift.store import init_db, get_connection, CURRENT_SCHEMA_VERSION
-
-    db_file = tmp_path / "v2.sqlite"
-
-    raw = _sqlite3.connect(str(db_file))
-    raw.row_factory = _sqlite3.Row
-    raw.execute("CREATE TABLE schema_versions (version INTEGER NOT NULL)")
-    raw.execute("INSERT INTO schema_versions(version) VALUES (2)")
-    raw.execute("CREATE TABLE pipeline_meta (key TEXT PRIMARY KEY, value TEXT)")
-    raw.execute("CREATE TABLE merchant_rules (id TEXT PRIMARY KEY, source TEXT)")
-    raw.execute("INSERT INTO pipeline_meta VALUES ('canary', 'old')")
-    raw.commit()
-    raw.close()
-
-    init_db(db_file)
-
-    conn = get_connection(db_file)
-    version = conn.execute("SELECT version FROM schema_versions LIMIT 1").fetchone()[0]
-    assert version == CURRENT_SCHEMA_VERSION
-
-    canary = conn.execute(
-        "SELECT value FROM pipeline_meta WHERE key='canary'"
-    ).fetchone()
-    assert canary is None, "Old pipeline_meta rows must be gone after drop+recreate"
-
-    col_names = {c["name"] for c in conn.execute("PRAGMA table_info(merchant_rules)").fetchall()}
-    assert "rule_id" in col_names, "Recreated merchant_rules must have surrogate rule_id column"

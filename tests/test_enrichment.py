@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -11,8 +12,10 @@ import yaml
 
 from ledgerlift.enrich.engine import RuleEngine
 from ledgerlift.enrich.text_cleaning import clean_for_matching
-from ledgerlift.config import CATEGORY_RULES_BASE_PATH, MERCHANT_RULES_BASE_PATH
 from ledgerlift.models import CanonicalTransaction, Direction, TransactionType
+
+MERCHANT_RULES_BASE_PATH = files("ledgerlift") / "resources" / "merchants.base.yaml"
+CATEGORY_RULES_BASE_PATH = files("ledgerlift") / "resources" / "categories.base.yaml"
 
 
 def _make_txn(

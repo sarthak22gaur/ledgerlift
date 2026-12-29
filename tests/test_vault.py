@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from ledgerlift.paths import resolve_paths
+
 
 _SAMPLE_MERCHANTS_YAML = """\
 rules:
@@ -264,7 +266,7 @@ def test_auto_export_writes_vault_yamls(monkeypatch: pytest.MonkeyPatch, tmp_pat
         )
         conn.commit()
 
-        store_module._auto_export_vault(conn)
+        store_module._auto_export_vault(conn, resolve_paths())
 
         merchants_path = vault / "merchants.yaml"
         assert merchants_path.exists(), "merchants.yaml should be written by export"
@@ -295,7 +297,7 @@ def test_auto_export_skipped_when_ledgerlift_db_set(monkeypatch: pytest.MonkeyPa
     try:
         store_module.init_db(db_file)
         conn = store_module.get_connection(db_file)
-        store_module._auto_export_vault(conn)
+        store_module._auto_export_vault(conn, resolve_paths())
         assert not (vault / "merchants.yaml").exists(), "Export must be skipped when LEDGERLIFT_DB is set"
     finally:
         monkeypatch.delenv("LEDGERLIFT_VAULT", raising=False)
@@ -503,3 +505,250 @@ def test_duplicate_category_ids_preserved(tmp_path: Path, monkeypatch: pytest.Mo
     assert categories == {"FirstCategory", "SecondCategory"}
     rule_ids = {r["rule_id"] for r in rows}
     assert len(rule_ids) == 2, "Each row must have a distinct rule_id"
+
+
+# ---------------------------------------------------------------------------
+# Overrides and all-or-nothing imports
+# ---------------------------------------------------------------------------
+
+
+_OVERRIDES = [
+    ("by-pattern", "café .*", None, "Café Example", "Dining", "Coffee"),
+    ("by-transaction", None, "txn-1", "Shop", None, None),
+]
+
+
+def _overrides(conn, table: str) -> list[tuple]:
+    return [
+        tuple(r)
+        for r in conn.execute(
+            f"SELECT id, pattern, transaction_id, merchant, category, subcategory FROM {table} ORDER BY id"
+        )
+    ]
+
+
+def test_overrides_round_trip_through_yaml(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from click.testing import CliRunner
+    from ledgerlift.cli import cli
+    from ledgerlift.store import get_connection
+
+    tables = ("merchant_overrides", "category_overrides")
+    first, vault, second = tmp_path / "first.sqlite", tmp_path / "vault", tmp_path / "second.sqlite"
+    runner = CliRunner()
+    assert runner.invoke(cli, ["status"], env=_clean_env(first)).exit_code == 0
+    conn = get_connection(first)
+    for table in tables:
+        conn.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?)", _OVERRIDES)
+    conn.commit()
+    exported = runner.invoke(cli, ["rules", "export-yaml", "--out", str(vault)], env=_clean_env(first))
+    assert exported.exit_code == 0, exported.output
+
+    # One file at a time: both kinds have the same keys, so each must reach its own table.
+    result = runner.invoke(
+        cli, ["rules", "import", str(vault / "category_overrides.yaml")], env=_clean_env(second)
+    )
+    assert result.exit_code == 0, result.output
+    conn = get_connection(second)
+    assert _overrides(conn, "category_overrides") == _OVERRIDES
+    assert _overrides(conn, "merchant_overrides") == []
+
+    result = runner.invoke(cli, ["rules", "import", str(vault)], env=_clean_env(second))
+    assert result.exit_code == 0, result.output
+    for table in tables:
+        assert _overrides(conn, table) == _OVERRIDES
+
+    # A new database in the vault loads the same files by itself.
+    monkeypatch.setenv("LEDGERLIFT_VAULT", str(vault))
+    assert runner.invoke(cli, ["status"]).exit_code == 0
+    conn = get_connection(vault / "ledgerlift.sqlite")
+    for table in tables:
+        assert _overrides(conn, table) == _OVERRIDES
+
+
+def test_older_override_files_import_once(tmp_db, tmp_path: Path) -> None:
+    from ledgerlift.store import import_rules_dir, RULE_FILES
+
+    _, conn = tmp_db
+    _write_vault(
+        tmp_path,
+        **{
+            "merchant_overrides.yaml": _SAMPLE_MERCHANT_OVERRIDES_YAML,
+            "category_overrides.yaml": _SAMPLE_CATEGORY_OVERRIDES_YAML,
+        },
+    )
+    import_rules_dir(conn, tmp_path)
+    RULE_FILES["merchant_overrides.yaml"][2](conn, tmp_path / "merchant_overrides.yaml")
+    [merchant] = _overrides(conn, "merchant_overrides")
+    [category] = _overrides(conn, "category_overrides")
+    assert merchant[0] and merchant[1:] == (None, "txn-override-1", "Override Merchant", "Shopping", None)
+    assert category[0] and category[1:] == (None, "txn-override-2", None, "Travel", None)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "overrides: [not, a, mapping]\n", "overrides: [unclosed\n"],
+    ids=["empty", "wrong-shape", "invalid-yaml"],
+)
+def test_failed_rules_import_keeps_existing_rules(tmp_path: Path, bad: str) -> None:
+    from click.testing import CliRunner
+    from ledgerlift.cli import cli
+    from ledgerlift.store import get_connection
+
+    db_file, folder = tmp_path / "test.sqlite", tmp_path / "rules"
+    folder.mkdir()
+    _write_vault(folder, **{"merchants.yaml": _SAMPLE_MERCHANTS_YAML, "accounts.yaml": _SAMPLE_ACCOUNTS_YAML})
+    runner = CliRunner()
+    assert runner.invoke(cli, ["rules", "import", str(folder)], env=_clean_env(db_file)).exit_code == 0
+    conn = get_connection(db_file)
+    before = list(conn.iterdump())
+
+    # merchants.yaml is replaced before the bad file is reached.
+    _write_vault(folder, **{"merchants.yaml": "rules: []\n", "category_overrides.yaml": bad})
+    result = runner.invoke(cli, ["rules", "import", str(folder)], env=_clean_env(db_file))
+    assert result.exit_code == 1
+    assert "existing rules were not changed" in result.output
+    assert list(conn.iterdump()) == before
+
+
+def test_unreadable_accounts_file_keeps_existing_accounts(tmp_db, tmp_path: Path) -> None:
+    from ledgerlift.store import import_rules_dir
+
+    _, conn = tmp_db
+    _write_vault(tmp_path, **{"accounts.yaml": _SAMPLE_ACCOUNTS_YAML})
+    import_rules_dir(conn, tmp_path)
+    _write_vault(tmp_path, **{"accounts.yaml": "accounts: [unclosed\n"})
+    with pytest.raises(yaml.YAMLError):
+        import_rules_dir(conn, tmp_path)
+    assert conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 2
+
+
+def test_coverage_works_on_a_new_ledger() -> None:
+    from click.testing import CliRunner
+    from ledgerlift.cli import cli
+
+    result = CliRunner().invoke(cli, ["coverage"])
+    assert result.exit_code == 0, result.output
+    assert "No processed statements found" in result.output
+
+
+@pytest.fixture
+def vault(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """A vault holding one of every kind of rule file, and no database yet."""
+    folder = tmp_path / "vault"
+    folder.mkdir()
+    _write_vault(
+        folder,
+        **{
+            "merchants.yaml": _SAMPLE_MERCHANTS_YAML,
+            "categories.yaml": _SAMPLE_CATEGORIES_YAML,
+            "merchant_overrides.yaml": _SAMPLE_MERCHANT_OVERRIDES_YAML,
+            "category_overrides.yaml": _SAMPLE_CATEGORY_OVERRIDES_YAML,
+            "accounts.yaml": _SAMPLE_ACCOUNTS_YAML,
+            "internal_counterparties.yaml": _SAMPLE_COUNTERPARTIES_YAML,
+        },
+    )
+    monkeypatch.setenv("LEDGERLIFT_VAULT", str(folder))
+    return folder
+
+
+def _user_row_counts(conn) -> list[int]:
+    return [
+        conn.execute(f"SELECT COUNT(*) FROM {source}").fetchone()[0]
+        for source in (
+            "merchant_rules WHERE source='user'", "category_rules WHERE source='user'",
+            "merchant_overrides", "category_overrides", "accounts", "internal_counterparties",
+        )
+    ]
+
+
+def test_deleted_overrides_stay_deleted(vault: Path) -> None:
+    from click.testing import CliRunner
+    from ledgerlift.cli import cli
+    from ledgerlift.store import get_connection
+
+    runner = CliRunner()
+    assert runner.invoke(cli, ["enrich"]).exit_code == 0
+    conn = get_connection(vault / "ledgerlift.sqlite")
+    assert _user_row_counts(conn) == [1, 1, 1, 1, 2, 2]
+
+    conn.execute("DELETE FROM merchant_overrides")
+    conn.execute("DELETE FROM category_overrides")
+    conn.commit()
+    assert runner.invoke(cli, ["enrich"]).exit_code == 0
+    assert _user_row_counts(conn) == [1, 1, 0, 0, 2, 2]
+    for name in ("merchant_overrides.yaml", "category_overrides.yaml"):
+        assert yaml.safe_load((vault / name).read_text()) == {"overrides": []}
+
+
+@pytest.mark.parametrize("broken", ["category_overrides.yaml", "accounts.yaml"])
+def test_failed_first_vault_import_is_retried(vault: Path, broken: str) -> None:
+    from click.testing import CliRunner
+    from ledgerlift.cli import cli
+    from ledgerlift.store import get_connection
+
+    good = (vault / broken).read_text()
+    (vault / broken).write_text("overrides: [unclosed\n")
+    result = CliRunner().invoke(cli, ["status"])
+    assert result.exit_code == 1 and broken in result.output
+    conn = get_connection(vault / "ledgerlift.sqlite")
+    assert _user_row_counts(conn) == [0] * 6
+
+    (vault / broken).write_text(good)
+    assert CliRunner().invoke(cli, ["status"]).exit_code == 0
+    assert _user_row_counts(conn) == [1, 1, 1, 1, 2, 2]
+
+
+def test_vault_fills_only_the_empty_tables_of_a_dashboard_database(vault: Path) -> None:
+    import sqlite3
+    from ledgerlift.paths import read_resource
+    from ledgerlift.store import get_connection, init_db
+
+    raw = sqlite3.connect(vault / "ledgerlift.sqlite")
+    raw.executescript(read_resource("schema.sql"))
+    raw.execute("INSERT INTO category_overrides (id, pattern, category) VALUES ('mine', 'shop', 'Shopping')")
+    raw.commit()
+    raw.close()
+    conn = get_connection(init_db())
+    assert _overrides(conn, "category_overrides") == [("mine", "shop", None, None, "Shopping", None)]
+    assert _user_row_counts(conn) == [1, 1, 1, 1, 2, 2]
+
+
+def _import_file(db_file: Path, path: Path, data: dict) -> str:
+    from click.testing import CliRunner
+    from ledgerlift.cli import cli
+
+    path.write_text(yaml.safe_dump(data))
+    result = CliRunner().invoke(cli, ["rules", "import", str(path)], env=_clean_env(db_file))
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_reimporting_an_edited_override_file_applies_the_edits(tmp_db, tmp_path: Path) -> None:
+    db_file, conn = tmp_db
+    path = tmp_path / "category_overrides.yaml"
+    first = {"id": "shop", "pattern": "shop", "category": "Shopping"}
+    # The dashboard can give two different overrides the same id.
+    second = {"id": "shop", "pattern": "market", "category": "Groceries"}
+    for _ in range(2):
+        output = _import_file(db_file, path, {"overrides": [first, second, first]})
+        assert "Imported 2 category overrides" in output
+        rows = _overrides(conn, "category_overrides")
+        assert {(r[1], r[4]) for r in rows} == {("shop", "Shopping"), ("market", "Groceries")}
+        assert len(rows) == 2
+
+    assert "Imported 1 " in _import_file(db_file, path, {"overrides": [{**first, "category": "Gifts"}]})
+    assert ("shop", "shop", None, None, "Gifts", None) in _overrides(conn, "category_overrides")
+
+
+def test_account_and_counterparty_imports_report_what_changed(tmp_db, tmp_path: Path) -> None:
+    db_file, conn = tmp_db
+    account = {"last4": "1234", "institution": "chase", "account_name": "checking"}
+    path = tmp_path / "accounts.yaml"
+    _import_file(db_file, path, {"accounts": [account]})
+    edited = {**account, "closed_date": "2026-01-31"}
+    assert "Imported 1 accounts" in _import_file(db_file, path, {"accounts": [account, edited]})
+    assert [r[0] for r in conn.execute("SELECT closed_date FROM accounts")] == ["2026-01-31"]
+
+    path = tmp_path / "internal_counterparties.yaml"
+    assert "Imported 1 " in _import_file(db_file, path, {"counterparties": ["Me", "Me"]})
+    assert "Imported 1 " in _import_file(db_file, path, {"counterparties": ["Me", "Partner"]})

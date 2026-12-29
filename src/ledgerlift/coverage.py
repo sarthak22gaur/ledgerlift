@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
-from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ class AccountCoverage:
     closed_date: date | None = None
 
 
-def analyze_coverage(up_to: date | None = None) -> list[AccountCoverage]:
+def analyze_coverage(conn: sqlite3.Connection, up_to: date | None = None) -> list[AccountCoverage]:
     """Analyze statement coverage for all accounts.
 
     Reads statement date ranges from the SQLite store.
@@ -32,13 +32,9 @@ def analyze_coverage(up_to: date | None = None) -> list[AccountCoverage]:
     if up_to is None:
         up_to = date.today()
 
-    from ledgerlift.store import get_connection, init_db  # noqa: PLC0415
     from ledgerlift.intake import load_account_lifecycle  # noqa: PLC0415
 
-    lifecycle = load_account_lifecycle()
-
-    db_path = init_db()
-    conn = get_connection(db_path)
+    lifecycle = load_account_lifecycle(conn)
 
     stmt_rows = conn.execute(
         "SELECT institution, account_name, statement_start_date, statement_end_date "

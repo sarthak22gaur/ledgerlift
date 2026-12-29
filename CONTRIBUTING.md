@@ -43,7 +43,7 @@ npm run dev
 
 Enrichment rules (merchant normalization and category assignment) live in the SQLite database, not in YAML files. The preferred way to add or edit them is the dashboard's `/rules` page.
 
-Default seed rules ship in `data/rules/merchants.base.yaml` and `data/rules/categories.base.yaml`. These are read once at database initialization and inserted with `source='base'`; edit them to contribute new defaults.
+Default seed rules ship in `src/ledgerlift/resources/merchants.base.yaml` and `src/ledgerlift/resources/categories.base.yaml`. These are read once at database initialization and inserted with `source='base'`; edit them to contribute new defaults.
 
 After editing rules, re-run enrichment:
 

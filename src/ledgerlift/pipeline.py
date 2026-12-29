@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from ledgerlift.config import RAW_DIR, ensure_dirs
 from ledgerlift.exporters import (
     deduplicate_transactions,
     export_csv,
@@ -21,6 +20,7 @@ from ledgerlift.models import CanonicalTransaction, ParseStatus
 from ledgerlift.normalize import normalize_statement
 from ledgerlift.parsers import get_parser
 from ledgerlift.parsers.base import ParseError
+from ledgerlift.paths import Paths
 from ledgerlift.validation import check_parsed_statement
 from ledgerlift import store as _store
 
@@ -120,17 +120,18 @@ def _row_to_txn(row: sqlite3.Row) -> CanonicalTransaction:
 
 
 def discover_source_files(
+    paths: Paths,
     institution: str | None = None,
     account: str | None = None,
     year: int | None = None,
 ) -> list[tuple[Path, str, str, int | None]]:
-    """Discover source files (PDFs and CSVs) under data/raw/.
+    """Discover source files (PDFs and CSVs) under the raw folder.
 
     Returns list of (path, institution, account_name, year).
     """
     files: list[tuple[Path, str, str, int | None]] = []
 
-    raw_dir = RAW_DIR
+    raw_dir = paths.raw
     if institution:
         raw_dir = raw_dir / institution
         if account:
@@ -145,7 +146,7 @@ def discover_source_files(
     )
     for file_path in all_files:
         try:
-            rel = file_path.relative_to(RAW_DIR)
+            rel = file_path.relative_to(paths.raw)
             parts = rel.parts
             if len(parts) < 3:
                 logger.warning("Unexpected path structure: %s", file_path)
@@ -176,6 +177,7 @@ def discover_source_files(
 
 def scan(
     conn: sqlite3.Connection,
+    paths: Paths,
     institution: str | None = None,
     account: str | None = None,
     year: int | None = None,
@@ -184,13 +186,13 @@ def scan(
 
     Returns counts of new, existing, total files.
     """
-    ensure_dirs()
-    files = discover_source_files(institution, account, year)
+    paths.ensure_dirs()
+    files = discover_source_files(paths, institution, account, year)
     counts = {"new": 0, "existing": 0, "total": len(files)}
 
     for file_path, inst, acct, yr in files:
         file_hash = hash_file(file_path)
-        relative_path = str(file_path.relative_to(RAW_DIR))
+        relative_path = file_path.relative_to(paths.raw).as_posix()
 
         existing = _store.get_source_file(conn, file_hash)
         if existing is None:
@@ -252,6 +254,7 @@ def _preserve_transaction_ids(conn: sqlite3.Connection, file_hash: str, transact
 
 def parse_file(
     conn: sqlite3.Connection,
+    paths: Paths,
     file_path: Path,
     institution: str,
     account: str,
@@ -260,7 +263,7 @@ def parse_file(
 ) -> bool:
     """Parse a single source file. Returns True if parsing succeeded."""
     file_hash = hash_file(file_path)
-    relative_path = str(file_path.relative_to(RAW_DIR))
+    relative_path = file_path.relative_to(paths.raw).as_posix()
 
     _store.upsert_source_file(conn, file_hash, relative_path, institution, account)
 
@@ -357,14 +360,15 @@ def parse_file(
 
 def parse_all(
     conn: sqlite3.Connection,
+    paths: Paths,
     institution: str | None = None,
     account: str | None = None,
     year: int | None = None,
     force: bool = False,
 ) -> dict[str, int]:
     """Parse all source files that need parsing."""
-    ensure_dirs()
-    files = discover_source_files(institution, account, year)
+    paths.ensure_dirs()
+    files = discover_source_files(paths, institution, account, year)
     counts = {"parsed": 0, "skipped": 0, "failed": 0, "warnings": 0, "total": len(files)}
 
     for file_path, inst, acct, yr in files:
@@ -378,7 +382,7 @@ def parse_all(
             continue
 
         warnings: list[str] = []
-        success = parse_file(conn, file_path, inst, acct, force=force, warning_messages=warnings)
+        success = parse_file(conn, paths, file_path, inst, acct, force=force, warning_messages=warnings)
         counts["warnings"] += len(warnings)
         if success:
             counts["parsed"] += 1
@@ -394,6 +398,7 @@ def parse_all(
 
 def enrich_all(
     conn: sqlite3.Connection,
+    paths: Paths,
     institution: str | None = None,
     account: str | None = None,
     force: bool = False,
@@ -402,7 +407,7 @@ def enrich_all(
     """Enrich all parsed transactions with merchant and category rules."""
     from ledgerlift.enrich.engine import RuleEngine
 
-    ensure_dirs()
+    paths.ensure_dirs()
     engine = RuleEngine.from_db(conn, enable_fuzzy=enable_fuzzy)
 
     parsed_files = _store.list_source_files(conn, parse_status="parsed")
@@ -478,7 +483,7 @@ def enrich_all(
     _store.set_meta(conn, "enrichment_dirty", "0")
     _store.set_meta(conn, "last_enriched_at", _now_iso())
 
-    _store._auto_export_vault(conn)
+    _store._auto_export_vault(conn, paths)
 
     logger.info(
         "Enrichment complete: %d files, %d transactions, %d unresolved merchants, "
@@ -515,6 +520,7 @@ def run_transfer_matching(conn: sqlite3.Connection) -> dict[str, int]:
 
 def export(
     conn: sqlite3.Connection,
+    paths: Paths,
     net: bool = False,
 ) -> dict[str, int]:
     """Export all transactions from the store to CSV and JSON.
@@ -522,7 +528,6 @@ def export(
     If net=True, also exports versions excluding both sides of matched transfer pairs.
     """
     from ledgerlift.enrich.transfers import filter_net_transactions
-    from ledgerlift.config import EXPORTS_DIR
 
     all_rows = _store.list_transactions(conn)
     all_txns = [_row_to_txn(row) for row in all_rows]
@@ -533,8 +538,8 @@ def export(
 
     all_txns = sort_transactions(all_txns)
 
-    csv_path = export_csv(all_txns)
-    json_path = export_json(all_txns)
+    csv_path = export_csv(all_txns, paths.exports / "canonical_transactions.csv")
+    json_path = export_json(all_txns, paths.exports / "canonical_transactions.json")
 
     result = {
         "exported": len(all_txns),
@@ -543,8 +548,8 @@ def export(
 
     if net:
         net_txns = filter_net_transactions(all_txns)
-        export_csv(net_txns, EXPORTS_DIR / "canonical_transactions_net.csv")
-        export_json(net_txns, EXPORTS_DIR / "canonical_transactions_net.json")
+        export_csv(net_txns, paths.exports / "canonical_transactions_net.csv")
+        export_json(net_txns, paths.exports / "canonical_transactions_net.json")
         result["net_exported"] = len(net_txns)
         result["transfers_eliminated"] = len(all_txns) - len(net_txns)
         logger.info(

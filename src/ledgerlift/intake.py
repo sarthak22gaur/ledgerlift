@@ -13,33 +13,32 @@ import csv
 import logging
 import re
 import shutil
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from ledgerlift.config import DATA_DIR, RAW_DIR, SUPPORTED_SOURCES
+from ledgerlift.config import SUPPORTED_SOURCES
+from ledgerlift.paths import Paths
 
 logger = logging.getLogger(__name__)
 
-STATEMENTS_DIR = DATA_DIR / "statements"
 
-
-def _load_account_map() -> dict[str, tuple[str, str]]:
+def load_account_map(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
     """Load account last-4 digit mappings from the SQLite accounts table.
 
     Returns a dict mapping last-4 digits to (institution, account_name).
     Entries without a last4 are skipped (they exist only for lifecycle metadata).
     """
-    from ledgerlift.store import get_connection  # noqa: PLC0415
-
-    conn = get_connection()
     rows = conn.execute(
         "SELECT last4, institution, account_name FROM accounts WHERE last4 IS NOT NULL"
     ).fetchall()
     return {str(row["last4"]): (row["institution"], row["account_name"]) for row in rows}
 
 
-def load_account_lifecycle() -> dict[tuple[str, str], dict[str, "date | None"]]:
+def load_account_lifecycle(
+    conn: sqlite3.Connection,
+) -> dict[tuple[str, str], dict[str, "date | None"]]:
     """Return {(institution, account_name): {"opened_date": date|None, "closed_date": date|None}}.
 
     Reads from the SQLite accounts table.
@@ -47,9 +46,6 @@ def load_account_lifecycle() -> dict[tuple[str, str], dict[str, "date | None"]]:
     """
     from datetime import date as _date
 
-    from ledgerlift.store import get_connection  # noqa: PLC0415
-
-    conn = get_connection()
     rows = conn.execute(
         "SELECT institution, account_name, opened_date, closed_date FROM accounts"
     ).fetchall()
@@ -70,11 +66,6 @@ def load_account_lifecycle() -> dict[tuple[str, str], dict[str, "date | None"]]:
         }
     return out
 
-
-# Lazy lookup, not a module-level constant: the SQLite DB may not exist
-# yet at import time (e2e calls init_db() after this module is loaded).
-def get_account_map() -> dict[str, tuple[str, str]]:
-    return _load_account_map()
 
 # Filename patterns for auto-resolution.
 FILENAME_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -108,9 +99,10 @@ class IntakeResult:
     reason: str = ""
 
 
-def _auto_parse_filename(filename: str) -> tuple[str, str, int] | None:
+def _auto_parse_filename(
+    filename: str, account_map: dict[str, tuple[str, str]]
+) -> tuple[str, str, int] | None:
     """Try to auto-detect institution/account/year from a filename."""
-    account_map = get_account_map()
     for pattern, kind in FILENAME_PATTERNS:
         m = pattern.match(filename)
         if not m:
@@ -148,7 +140,7 @@ def _detect_amex_csv(path: Path) -> tuple[str, str, int] | None:
     or None if not an Amex CSV.
     """
     try:
-        with open(path, newline="") as f:
+        with open(path, newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
             header = set(reader.fieldnames or [])
             if not AMEX_CSV_COLUMNS.issubset(header):
@@ -200,14 +192,16 @@ def _detect_sofi_pdf(path: Path) -> tuple[str, str, int] | None:
         return None
 
 
-def _auto_parse(file_path: Path) -> tuple[str, str, int] | None:
+def _auto_parse(
+    file_path: Path, account_map: dict[str, tuple[str, str]]
+) -> tuple[str, str, int] | None:
     """Try to auto-detect institution/account/year from a file.
 
     Checks filename patterns first, then content-based detection for CSVs
     and PDFs with non-descriptive filenames (e.g., SoFi UUID filenames).
     """
     # Try filename-based detection
-    result = _auto_parse_filename(file_path.name)
+    result = _auto_parse_filename(file_path.name, account_map)
     if result:
         return result
 
@@ -266,18 +260,20 @@ def _prompt_for_destination(filename: str) -> tuple[str, str, int] | None:
 
 
 def plan_intake(
-    source_dir: Path | None = None,
+    conn: sqlite3.Connection,
+    paths: Paths,
     interactive: bool = True,
 ) -> list[IntakeResult]:
     """Scan the statements drop folder and determine where each file should go.
 
     Picks up both PDFs and CSVs.
     """
-    source_dir = source_dir or STATEMENTS_DIR
+    source_dir = paths.statements
     if not source_dir.exists():
         logger.warning("Statements directory does not exist: %s", source_dir)
         return []
 
+    account_map = load_account_map(conn)
     results: list[IntakeResult] = []
     # Collect all supported file types
     files = sorted(
@@ -285,7 +281,7 @@ def plan_intake(
     )
 
     for file_path in files:
-        parsed = _auto_parse(file_path)
+        parsed = _auto_parse(file_path, account_map)
 
         if parsed is None and interactive:
             parsed = _prompt_for_destination(file_path.name)
@@ -303,7 +299,7 @@ def plan_intake(
             continue
 
         institution, account, year = parsed
-        dest_dir = RAW_DIR / institution / account / str(year)
+        dest_dir = paths.raw / institution / account / str(year)
         dest = dest_dir / file_path.name
 
         if dest.exists():
@@ -331,7 +327,8 @@ def plan_intake(
 
 
 def run_intake(
-    source_dir: Path | None = None,
+    conn: sqlite3.Connection,
+    paths: Paths,
     dry_run: bool = False,
     interactive: bool = True,
 ) -> list[IntakeResult]:
@@ -339,7 +336,7 @@ def run_intake(
 
     Files are copied (not moved) to keep an unsorted archive in the drop folder.
     """
-    results = plan_intake(source_dir, interactive=interactive)
+    results = plan_intake(conn, paths, interactive=interactive)
 
     for result in results:
         if not result.copied:

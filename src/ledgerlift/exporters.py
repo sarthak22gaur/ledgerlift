@@ -9,7 +9,6 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from ledgerlift.config import EXPORTS_DIR
 from ledgerlift.models import CanonicalTransaction
 
 logger = logging.getLogger(__name__)
@@ -97,12 +96,11 @@ class JsonEncoder(json.JSONEncoder):
         return super().default(o)
 
 
-def export_csv(transactions: list[CanonicalTransaction], output_path: Path | None = None) -> Path:
+def export_csv(transactions: list[CanonicalTransaction], output_path: Path) -> Path:
     """Export transactions to CSV."""
-    output_path = output_path or EXPORTS_DIR / "canonical_transactions.csv"
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(output_path, "w", newline="") as f:
+    with open(output_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
         writer.writeheader()
         for txn in transactions:
@@ -125,9 +123,8 @@ def export_csv(transactions: list[CanonicalTransaction], output_path: Path | Non
     return output_path
 
 
-def export_json(transactions: list[CanonicalTransaction], output_path: Path | None = None) -> Path:
+def export_json(transactions: list[CanonicalTransaction], output_path: Path) -> Path:
     """Export transactions to JSON."""
-    output_path = output_path or EXPORTS_DIR / "canonical_transactions.json"
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     data = []
@@ -139,7 +136,7 @@ def export_json(transactions: list[CanonicalTransaction], output_path: Path | No
                 d[key] = val.value
         data.append(d)
 
-    with open(output_path, "w") as f:
+    with open(output_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, cls=JsonEncoder)
 
     logger.info("Exported %d transactions to %s", len(transactions), output_path)

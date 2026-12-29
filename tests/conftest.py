@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
+import os
 import textwrap
 from pathlib import Path
 
 import pytest
 
-from ledgerlift.store import get_connection, init_db, reset_db
+# Importing the CLI loads the checkout's .env, which can name a real ledger. Variables that
+# are already set win, so blank them and import it once here, before any test runs.
+for _name in ("LEDGERLIFT_HOME", "LEDGERLIFT_VAULT", "LEDGERLIFT_DB"):
+    os.environ[_name] = ""
+
+import ledgerlift.cli  # noqa: E402, F401
+from ledgerlift.paths import resolve_paths  # noqa: E402
+from ledgerlift.store import get_connection, init_db  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def isolated_ledger_environment(monkeypatch):
-    """Keep tests independent of the owner's configured database and vault."""
-    monkeypatch.delenv("LEDGERLIFT_VAULT", raising=False)
-    monkeypatch.delenv("LEDGERLIFT_DB", raising=False)
+def isolated_ledger_environment(monkeypatch, tmp_path_factory):
+    """Give every test its own home folder, with no configured database or vault."""
+    monkeypatch.setenv("LEDGERLIFT_HOME", str(tmp_path_factory.mktemp("home")))
+    monkeypatch.delenv("LEDGERLIFT_VAULT")
+    monkeypatch.delenv("LEDGERLIFT_DB")
+
+
+@pytest.fixture
+def paths():
+    """The isolated home folder's locations."""
+    return resolve_paths()
 
 
 @pytest.fixture

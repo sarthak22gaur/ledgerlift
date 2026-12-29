@@ -146,6 +146,27 @@ ledgerlift rules export-yaml --out /path/to/backup/dir
 #         category_overrides.yaml, accounts.yaml, internal_counterparties.yaml
 ```
 
+### backup-zip and restore — Back up the whole ledger
+
+```bash
+# Zip the database and your statement files (defaults to the Desktop)
+ledgerlift backup-zip --out /path/to/backups
+
+# Check a backup, show what it holds, then swap it in after you confirm
+ledgerlift restore /path/to/backups/ledgerlift-backup-2026-01-31.zip
+```
+
+`restore` keeps the ledger it replaces. It works on LedgerLift's own folder, so it is unavailable when `LEDGERLIFT_DB` or `LEDGERLIFT_VAULT` is set, or when running from a source checkout.
+
+### adopt — Bring over an existing ledger
+
+```bash
+# Copy a checkout's ledger (or a vault) into the installed app's folder
+ledgerlift adopt --from /path/to/ledgerlift
+```
+
+The original is only read. A checkout's `.env` is honored, so a database kept in a vault is found.
+
 ### transfers — Show matched transfer pairs
 
 ```bash
@@ -258,11 +279,13 @@ ledgerlift/
     raw/                        # Organized source files (auto-sorted by intake)
     exports/                    # Final canonical output (CSV + JSON)
     state/                      # ledgerlift.sqlite — pipeline state + transactions + rules
-    rules/                      # *.base.yaml seed files (merchant/category defaults)
+    rules/                      # Optional accounts.yaml / internal_counterparties.yaml seeds
     logs/
 ```
 
-All contents under `data/` (except the `*.base.yaml` seed files) are gitignored. Financial data stays local only.
+Everything the pipeline writes under `data/` is gitignored. Financial data stays local only.
+
+An installed copy (not run from a checkout) keeps its files in the per-user data folder instead, such as `~/Library/Application Support/LedgerLift` on macOS. Set `LEDGERLIFT_HOME` to choose another folder.
 
 ## Intake auto-detection
 
@@ -295,7 +318,7 @@ After parsing, the `enrich` step applies rules-based merchant normalization and 
 
 ### Rule storage
 
-Rules and account mappings live in the SQLite database (`data/state/ledgerlift.sqlite`), not in YAML files. The committed `data/rules/*.base.yaml` files are **seed data only** — they are read once at database initialization time and inserted into the rule tables with `source='base'`. Re-seeding is idempotent (INSERT OR IGNORE), so user edits survive re-runs.
+Rules and account mappings live in the SQLite database (`data/state/ledgerlift.sqlite`), not in YAML files. The packaged `src/ledgerlift/resources/*.base.yaml` files are **seed data only** — they are read once at database initialization time and inserted into the rule tables with `source='base'`. Re-seeding is idempotent (INSERT OR IGNORE), so user edits survive re-runs.
 
 Account mappings (last-4 → institution/account routing for intake, and opened/closed lifecycle dates for coverage) are stored in the `accounts` table. Edit them via the dashboard `/rules` → Accounts tab, or bulk-import from a YAML file with `ledgerlift accounts import [PATH]`.
 

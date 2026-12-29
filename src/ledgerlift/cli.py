@@ -5,21 +5,31 @@ from __future__ import annotations
 import logging
 import sqlite3
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import click
+import yaml
 from dotenv import load_dotenv
 
-load_dotenv()  # Load .env from project root
+from ledgerlift.paths import Paths, resolve_paths, running_checkout
+
+# Only a checkout has a .env of its own. Searching for one from an installed copy could
+# find an unrelated file and open the wrong ledger.
+_checkout = running_checkout()
+if _checkout is not None:
+    load_dotenv(_checkout / ".env")
 
 from ledgerlift import __version__
-from ledgerlift.config import LOG_DATE_FORMAT, LOG_FORMAT, LOGS_DIR, ensure_dirs
+from ledgerlift.config import LOG_DATE_FORMAT, LOG_FORMAT
+from ledgerlift.migrations import SchemaError
 from ledgerlift.store import get_connection, init_db
 
 
-def setup_logging(verbose: bool = False, quiet: bool = False) -> None:
+def setup_logging(paths: Paths, verbose: bool = False, quiet: bool = False) -> None:
     """Configure logging to both console and file."""
-    ensure_dirs()
+    paths.ensure_dirs()
     if verbose:
         level = logging.DEBUG
     elif quiet:
@@ -35,8 +45,8 @@ def setup_logging(verbose: bool = False, quiet: bool = False) -> None:
     console.setFormatter(logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT))
     root_logger.addHandler(console)
 
-    log_file = LOGS_DIR / "ledgerlift.log"
-    file_handler = logging.FileHandler(log_file)
+    log_file = paths.logs / "ledgerlift.log"
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT))
     root_logger.addHandler(file_handler)
@@ -46,10 +56,23 @@ def setup_logging(verbose: bool = False, quiet: bool = False) -> None:
 @click.version_option(version=__version__)
 @click.option("-v", "--verbose", is_flag=True, help="Enable verbose logging")
 @click.option("-q", "--quiet", is_flag=True, help="Only show warnings and errors")
-def cli(verbose: bool, quiet: bool) -> None:
+@click.pass_context
+def cli(ctx: click.Context, verbose: bool, quiet: bool) -> None:
     """LedgerLift: Parse personal financial statements into a canonical ledger."""
-    setup_logging(verbose, quiet)
+    from ledgerlift.backup import recover
 
+    paths = resolve_paths()
+    recover(paths)  # before setup_logging creates folders
+    setup_logging(paths, verbose, quiet)
+    ctx.obj = paths
+
+
+def _open_ledger(paths: Paths) -> sqlite3.Connection:
+    """Create or upgrade the database if needed, and connect to it."""
+    try:
+        return get_connection(init_db(paths=paths))
+    except (SchemaError, yaml.YAMLError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @cli.group()
@@ -63,9 +86,10 @@ def rules() -> None:
     "--out",
     type=click.Path(file_okay=False, dir_okay=True, path_type=Path),
     default=None,
-    help="Output directory. Defaults to data/rules/export/.",
+    help="Output directory. Defaults to rules-export/ in the exports folder.",
 )
-def rules_export_yaml(out: Path | None) -> None:
+@click.pass_obj
+def rules_export_yaml(paths: Paths, out: Path | None) -> None:
     """Export rules from SQLite back to YAML files (for version control / backup).
 
     Writes: merchants.yaml, categories.yaml, merchant_overrides.yaml,
@@ -73,8 +97,6 @@ def rules_export_yaml(out: Path | None) -> None:
 
     Base rules are included with a comment noting they are auto-seeded.
     """
-    import yaml
-    from ledgerlift.config import EXPORTS_DIR
     from ledgerlift.store import (
         list_category_overrides,
         list_category_rules,
@@ -83,11 +105,10 @@ def rules_export_yaml(out: Path | None) -> None:
         list_merchant_rules,
     )
 
-    db_path = init_db()
-    conn = get_connection(db_path)
+    conn = _open_ledger(paths)
 
     if out is None:
-        out = EXPORTS_DIR / "rules-export"
+        out = paths.exports / "rules-export"
     out.mkdir(parents=True, exist_ok=True)
 
     raw_mr = list_merchant_rules(conn)
@@ -108,7 +129,8 @@ def rules_export_yaml(out: Path | None) -> None:
     (out / "merchants.yaml").write_text(
         "# Exported from LedgerLift SQLite store.\n"
         "# Rows with _source: base are auto-seeded and do not need to be checked in.\n"
-        + yaml.dump(mr_data, allow_unicode=True, sort_keys=False)
+        + yaml.dump(mr_data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
     )
 
     raw_cr = list_category_rules(conn)
@@ -127,19 +149,22 @@ def rules_export_yaml(out: Path | None) -> None:
     (out / "categories.yaml").write_text(
         "# Exported from LedgerLift SQLite store.\n"
         "# Rows with _source: base are auto-seeded and do not need to be checked in.\n"
-        + yaml.dump(cr_data, allow_unicode=True, sort_keys=False)
+        + yaml.dump(cr_data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
     )
 
     raw_mo = list_merchant_overrides(conn)
     mo_data = {"overrides": raw_mo}
     (out / "merchant_overrides.yaml").write_text(
-        yaml.dump(mo_data, allow_unicode=True, sort_keys=False)
+        yaml.dump(mo_data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
     )
 
     raw_co = list_category_overrides(conn)
     co_data = {"overrides": raw_co}
     (out / "category_overrides.yaml").write_text(
-        yaml.dump(co_data, allow_unicode=True, sort_keys=False)
+        yaml.dump(co_data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
     )
 
     db_conn_for_accounts = conn
@@ -151,13 +176,15 @@ def rules_export_yaml(out: Path | None) -> None:
         ]
     }
     (out / "accounts.yaml").write_text(
-        yaml.dump(acc_data, allow_unicode=True, sort_keys=False)
+        yaml.dump(acc_data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
     )
 
     names = list_internal_counterparties(conn)
     ic_data = {"counterparties": names}
     (out / "internal_counterparties.yaml").write_text(
-        yaml.dump(ic_data, allow_unicode=True, sort_keys=False)
+        yaml.dump(ic_data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
     )
 
     click.echo(f"Rules exported to {out}/")
@@ -182,31 +209,23 @@ def rules_export_yaml(out: Path | None) -> None:
     is_flag=True,
     help="Import all standard YAMLs from PATH (treated as a directory).",
 )
-def rules_import(path: Path | None, import_all: bool) -> None:
+@click.pass_obj
+def rules_import(paths: Paths, path: Path | None, import_all: bool) -> None:
     """Import rules from a YAML file or directory into SQLite.
 
     ledgerlift rules import                 -- bulk import from $LEDGERLIFT_VAULT
     ledgerlift rules import DIR             -- bulk import from directory
     ledgerlift rules import FILE.yaml       -- import a single YAML
     """
-    from ledgerlift.store import (
-        _import_accounts_yaml_from_path,
-        _import_categories_yaml,
-        _import_category_overrides_yaml,
-        _import_counterparties_yaml,
-        _import_merchant_overrides_yaml,
-        _import_merchants_yaml,
-        vault_dir,
-    )
+    from ledgerlift.store import RULE_FILES, import_rules_dir
 
-    db_path = init_db()
-    conn = get_connection(db_path)
+    conn = _open_ledger(paths)
 
     target_dir: Path | None = None
     if import_all:
-        target_dir = path or vault_dir()
+        target_dir = path or paths.vault
     elif path is None:
-        target_dir = vault_dir()
+        target_dir = paths.vault
     elif path.is_dir():
         target_dir = path
 
@@ -215,31 +234,17 @@ def rules_import(path: Path | None, import_all: bool) -> None:
         if not target_dir.exists():
             raise click.ClickException(f"Directory not found: {target_dir}")
 
-        _USER_RULE_WIPE = {
-            "merchants.yaml": "DELETE FROM merchant_rules WHERE source='user'",
-            "categories.yaml": "DELETE FROM category_rules WHERE source='user'",
-            "merchant_overrides.yaml": "DELETE FROM merchant_overrides",
-            "category_overrides.yaml": "DELETE FROM category_overrides",
-            "accounts.yaml": "DELETE FROM accounts",
-            "internal_counterparties.yaml": "DELETE FROM internal_counterparties",
-        }
-        _YAML_IMPORTERS = {
-            "merchants.yaml": _import_merchants_yaml,
-            "categories.yaml": _import_categories_yaml,
-            "merchant_overrides.yaml": _import_merchant_overrides_yaml,
-            "category_overrides.yaml": _import_category_overrides_yaml,
-            "accounts.yaml": _import_accounts_yaml_from_path,
-            "internal_counterparties.yaml": _import_counterparties_yaml,
-        }
-        for filename, importer in _YAML_IMPORTERS.items():
-            file_path = target_dir / filename
-            if not file_path.exists():
+        try:
+            counts = import_rules_dir(conn, target_dir)
+        except Exception as exc:
+            raise click.ClickException(
+                f"Import failed, so your existing rules were not changed: {exc}"
+            ) from exc
+        for filename, count in counts.items():
+            if count is None:
                 click.echo(f"  SKIP {filename} (not found)")
-                continue
-            conn.execute(_USER_RULE_WIPE[filename])
-            conn.commit()
-            count = importer(conn, file_path)
-            click.echo(f"  {filename}: {count} entries imported")
+            else:
+                click.echo(f"  {filename}: {count} entries imported")
         return
 
     if path is None:
@@ -251,41 +256,41 @@ def rules_import(path: Path | None, import_all: bool) -> None:
     path = single_path
 
     try:
-        import yaml as _yaml
-        with open(path) as fh:
-            data = _yaml.safe_load(fh)
+        with open(path, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
     except Exception as exc:
         raise click.ClickException(f"Failed to read {path}: {exc}") from exc
 
     if data is None:
         raise click.ClickException(f"Empty or unparseable file: {path}")
 
-    if "rules" in data:
-        if any("canonical_merchant" in str(r) for r in data.get("rules", [])):
-            count = _import_merchants_yaml(conn, path)
-            click.echo(f"Imported {count} merchant rules from {path.name}")
-        else:
-            count = _import_categories_yaml(conn, path)
-            click.echo(f"Imported {count} category rules from {path.name}")
+    # Exported override files of both kinds have the same keys, so the name decides first.
+    if path.name in RULE_FILES and RULE_FILES[path.name][0] in data:
+        kind = path.name
+    elif "rules" in data:
+        is_merchant = any("canonical_merchant" in str(r) for r in data["rules"] or [])
+        kind = "merchants.yaml" if is_merchant else "categories.yaml"
     elif "overrides" in data:
-        sample = data["overrides"][0] if data["overrides"] else {}
-        if "canonical_merchant" in sample or ("category" in sample and "canonical_merchant" not in sample and len(sample) <= 3):
-            count = _import_merchant_overrides_yaml(conn, path)
-            click.echo(f"Imported {count} merchant overrides from {path.name}")
-        else:
-            count = _import_category_overrides_yaml(conn, path)
-            click.echo(f"Imported {count} category overrides from {path.name}")
+        is_merchant = any(e.get("merchant") or e.get("canonical_merchant") for e in data["overrides"] or [])
+        kind = "merchant_overrides.yaml" if is_merchant else "category_overrides.yaml"
     elif "accounts" in data:
-        count = _import_accounts_yaml_from_path(conn, path)
-        click.echo(f"Imported {count} accounts from {path.name}")
+        kind = "accounts.yaml"
     elif "counterparties" in data:
-        count = _import_counterparties_yaml(conn, path)
-        click.echo(f"Imported {count} counterparties from {path.name}")
+        kind = "internal_counterparties.yaml"
     else:
         raise click.ClickException(
             f"Cannot detect kind from {path.name}. Expected top-level key: "
             "rules, overrides, accounts, or counterparties."
         )
+
+    label = {
+        "merchants.yaml": "merchant rules",
+        "categories.yaml": "category rules",
+        "internal_counterparties.yaml": "counterparties",
+    }.get(kind, kind.removesuffix(".yaml").replace("_", " "))
+    with conn:
+        count = RULE_FILES[kind][2](conn, path)
+    click.echo(f"Imported {count} {label} from {path.name}")
 
 
 @cli.group()
@@ -301,28 +306,26 @@ def accounts() -> None:
     required=False,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
-def accounts_import(path: Path | None) -> None:
+@click.pass_obj
+def accounts_import(paths: Paths, path: Path | None) -> None:
     """Import account mappings from a YAML file into the SQLite accounts table.
 
     Reads a YAML file with a top-level `accounts:` list. Each entry should
     have institution and account fields, and optionally last4, opened_date,
     and closed_date. Uses INSERT OR IGNORE so existing rows are not overwritten.
 
-    PATH defaults to data/rules/accounts.yaml.
+    PATH defaults to accounts.yaml in the rules folder.
     """
-    import yaml
-    from ledgerlift.config import RULES_DIR
-
     if path is None:
-        path = RULES_DIR / "accounts.yaml"
+        path = paths.rules / "accounts.yaml"
         if not path.exists():
             raise click.ClickException(
                 f"Default accounts file not found: {path}\n"
-                "Pass an explicit PATH or create data/rules/accounts.yaml first."
+                "Pass an explicit PATH or create that file first."
             )
 
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
     except Exception as exc:
         raise click.ClickException(f"Failed to read {path}: {exc}") from exc
@@ -335,8 +338,7 @@ def accounts_import(path: Path | None) -> None:
         click.echo("No entries found in the YAML file.")
         return
 
-    db_path = init_db()
-    conn = get_connection(db_path)
+    conn = _open_ledger(paths)
 
     rows = []
     for entry in entries:
@@ -368,13 +370,13 @@ def accounts_import(path: Path | None) -> None:
 @click.option("--institution", "-i", default=None, help="Filter by institution")
 @click.option("--account", "-a", default=None, help="Filter by account name")
 @click.option("--year", "-y", type=int, default=None, help="Filter by year")
-def scan(institution: str | None, account: str | None, year: int | None) -> None:
+@click.pass_obj
+def scan(paths: Paths, institution: str | None, account: str | None, year: int | None) -> None:
     """Discover and register source statement PDFs."""
     from ledgerlift.pipeline import scan as do_scan
 
-    db_path = init_db()
-    conn = get_connection(db_path)
-    counts = do_scan(conn, institution, account, year)
+    conn = _open_ledger(paths)
+    counts = do_scan(conn, paths, institution, account, year)
 
     click.echo("Scan complete:")
     click.echo(f"  Total files found: {counts['total']}")
@@ -403,16 +405,16 @@ def _check_parse_results(conn: sqlite3.Connection, counts: dict[str, int]) -> No
 @click.option("--account", "-a", default=None, help="Filter by account name")
 @click.option("--year", "-y", type=int, default=None, help="Filter by year")
 @click.option("--force", "-f", is_flag=True, help="Force reparse of already parsed files")
+@click.pass_obj
 def parse(
-    institution: str | None, account: str | None, year: int | None, force: bool
+    paths: Paths, institution: str | None, account: str | None, year: int | None, force: bool
 ) -> None:
     """Parse source statements into structured data."""
     from ledgerlift.pipeline import parse_all, scan as do_scan
 
-    db_path = init_db()
-    conn = get_connection(db_path)
-    do_scan(conn, institution, account, year)
-    counts = parse_all(conn, institution, account, year, force=force)
+    conn = _open_ledger(paths)
+    do_scan(conn, paths, institution, account, year)
+    counts = parse_all(conn, paths, institution, account, year, force=force)
 
     click.echo("Parse complete:")
     click.echo(f"  Total files:  {counts['total']}")
@@ -428,13 +430,13 @@ def parse(
     is_flag=True,
     help="Also export net versions excluding both sides of all matched transfer pairs",
 )
-def export_cmd(net: bool) -> None:
+@click.pass_obj
+def export_cmd(paths: Paths, net: bool) -> None:
     """Export canonical transactions to CSV and JSON."""
     from ledgerlift.pipeline import export as do_export
 
-    db_path = init_db()
-    conn = get_connection(db_path)
-    counts = do_export(conn, net=net)
+    conn = _open_ledger(paths)
+    counts = do_export(conn, paths, net=net)
 
     click.echo("Export complete:")
     click.echo(f"  Transactions:     {counts['exported']}")
@@ -445,12 +447,12 @@ def export_cmd(net: bool) -> None:
 
 
 @cli.command()
-def status() -> None:
+@click.pass_obj
+def status(paths: Paths) -> None:
     """Show processing status summary."""
     from ledgerlift.store import list_source_files
 
-    db_path = init_db()
-    conn = get_connection(db_path)
+    conn = _open_ledger(paths)
 
     all_files = list_source_files(conn)
     total = len(all_files)
@@ -471,15 +473,14 @@ def status() -> None:
 @cli.command()
 @click.argument("what", type=click.Choice(["merchants", "categories"]), default="merchants")
 @click.option("--limit", "-n", type=int, default=30, help="Max items to show")
-def unresolved(what: str, limit: int) -> None:
+@click.pass_obj
+def unresolved(paths: Paths, what: str, limit: int) -> None:
     """Show unresolved merchants or categories to help build rules."""
     import csv as csv_mod
     from collections import Counter
-    from ledgerlift.config import EXPORTS_DIR
     from ledgerlift.store import list_transactions
 
-    db_path = init_db()
-    conn = get_connection(db_path)
+    conn = _open_ledger(paths)
 
     rows = list_transactions(conn)
     unresolved_items = []
@@ -519,9 +520,9 @@ def unresolved(what: str, limit: int) -> None:
 
     click.echo(f"\nTotal unresolved: {len(unresolved_items)} transactions")
 
-    report_path = EXPORTS_DIR / f"unresolved_{what}.csv"
+    report_path = paths.exports / f"unresolved_{what}.csv"
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(report_path, "w", newline="") as f:
+    with open(report_path, "w", newline="", encoding="utf-8") as f:
         writer = csv_mod.writer(f)
         writer.writerow(["description", "count", "total_spend"])
         for desc, count in freq.most_common():
@@ -530,15 +531,15 @@ def unresolved(what: str, limit: int) -> None:
 
 
 @cli.command()
-def transfers() -> None:
+@click.pass_obj
+def transfers(paths: Paths) -> None:
     """Show matched transfer pairs across accounts."""
     from ledgerlift.enrich.transfers import match_transfer_pairs
     from ledgerlift.exporters import deduplicate_transactions
     from ledgerlift.pipeline import _row_to_txn
     from ledgerlift.store import list_transactions
 
-    db_path = init_db()
-    conn = get_connection(db_path)
+    conn = _open_ledger(paths)
 
     rows = list_transactions(conn)
     all_txns = [_row_to_txn(row) for row in rows]
@@ -578,13 +579,13 @@ def transfers() -> None:
 
 
 @cli.command()
-def reconcile() -> None:
+@click.pass_obj
+def reconcile(paths: Paths) -> None:
     """Show balance reconciliation for all parsed statements."""
     from ledgerlift.models import ParsedStatement, RawTransaction, StatementMetadata, Direction
     from ledgerlift.reconciliation import reconcile_statement
 
-    db_path = init_db()
-    conn = get_connection(db_path)
+    conn = _open_ledger(paths)
 
     stmt_rows = conn.execute("SELECT * FROM statements").fetchall()
     results = []
@@ -673,21 +674,22 @@ def reconcile() -> None:
 @cli.command()
 @click.option("--dry-run", "-n", is_flag=True, help="Show what would be copied without copying")
 @click.option("--no-interactive", is_flag=True, help="Skip unrecognized files instead of prompting")
-def intake(dry_run: bool, no_interactive: bool) -> None:
-    """Copy statements from data/statements/ into the correct raw directory structure."""
-    from ledgerlift.intake import STATEMENTS_DIR, run_intake
+@click.pass_obj
+def intake(paths: Paths, dry_run: bool, no_interactive: bool) -> None:
+    """Copy statements from the drop folder into the correct raw directory structure."""
+    from ledgerlift.intake import run_intake
 
-    init_db()
+    conn = _open_ledger(paths)
 
-    if not STATEMENTS_DIR.exists():
-        click.echo(f"No statements directory found at {STATEMENTS_DIR}")
+    if not paths.statements.exists():
+        click.echo(f"No statements directory found at {paths.statements}")
         click.echo("Create it and drop your files there.")
         return
 
-    results = run_intake(dry_run=dry_run, interactive=not no_interactive)
+    results = run_intake(conn, paths, dry_run=dry_run, interactive=not no_interactive)
 
     if not results:
-        click.echo("No files found in data/statements/")
+        click.echo(f"No files found in {paths.statements}")
         return
 
     copied = [r for r in results if r.copied]
@@ -707,11 +709,12 @@ def intake(dry_run: bool, no_interactive: bool) -> None:
 
 
 @cli.command()
-def coverage() -> None:
+@click.pass_obj
+def coverage(paths: Paths) -> None:
     """Show statement coverage and missing months for each account."""
     from ledgerlift.coverage import analyze_coverage, format_month
 
-    results = analyze_coverage()
+    results = analyze_coverage(_open_ledger(paths))
 
     if not results:
         click.echo("No processed statements found. Run `ledgerlift parse` first.")
@@ -783,13 +786,13 @@ def _group_consecutive_months(months: list[tuple[int, int]]) -> list[str]:
 @click.option("--account", "-a", default=None)
 @click.option("--force", "-f", is_flag=True)
 @click.option("--no-fuzzy", is_flag=True)
-def enrich(institution: str | None, account: str | None, force: bool, no_fuzzy: bool) -> None:
+@click.pass_obj
+def enrich(paths: Paths, institution: str | None, account: str | None, force: bool, no_fuzzy: bool) -> None:
     """Apply merchant and category rules to parsed transactions."""
     from ledgerlift.pipeline import enrich_all
 
-    db_path = init_db()
-    conn = get_connection(db_path)
-    counts = enrich_all(conn, institution, account, force=force, enable_fuzzy=not no_fuzzy)
+    conn = _open_ledger(paths)
+    counts = enrich_all(conn, paths, institution, account, force=force, enable_fuzzy=not no_fuzzy)
 
     click.echo("Enrichment complete:")
     click.echo(f"  Files processed:       {counts['files']} ({counts['skipped']} skipped)")
@@ -800,23 +803,19 @@ def enrich(institution: str | None, account: str | None, force: bool, no_fuzzy: 
     click.echo(f"  Unresolved categories: {counts['unresolved_categories']}")
 
 
-@cli.command()
+@cli.command("backup-zip")
 @click.option(
     "--out",
     type=click.Path(file_okay=True, dir_okay=True, path_type=Path),
     default=None,
 )
-def backup_zip_cmd(out: Path | None) -> None:
-    """Zip data/raw/ with a date-stamped filename for manual cloud upload."""
-    import zipfile
+@click.pass_obj
+def backup_zip_cmd(paths: Paths, out: Path | None) -> None:
+    """Zip the database and statement files with a date-stamped filename."""
     from datetime import date
-    from ledgerlift.config import RAW_DIR
+    from ledgerlift.backup import create_backup
 
-    if not RAW_DIR.exists():
-        raise click.ClickException(f"Nothing to back up: {RAW_DIR} does not exist")
-
-    stamp = date.today().isoformat()
-    default_name = f"ledgerlift-raw-{stamp}.zip"
+    default_name = f"ledgerlift-backup-{date.today().isoformat()}.zip"
 
     if out is None:
         out = Path.home() / "Desktop" / default_name
@@ -824,26 +823,87 @@ def backup_zip_cmd(out: Path | None) -> None:
         out = out / default_name
 
     out = out.expanduser().resolve()
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    files = [p for p in RAW_DIR.rglob("*") if p.is_file()]
-    if not files:
-        raise click.ClickException(f"No files under {RAW_DIR}")
-
-    click.echo(f"Zipping {len(files)} files from {RAW_DIR}")
+    click.echo(f"Backing up {paths.db} and {paths.raw}")
     click.echo(f"  -> {out}")
+    with _ledger_errors():
+        counts = create_backup(paths, out)
 
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for f in files:
-            arcname = f.relative_to(RAW_DIR.parent)
-            zf.write(f, arcname)
-
+    click.echo(f"  {counts['transactions']} transactions, {counts['raw files']} statement files")
     size_mb = out.stat().st_size / (1024 * 1024)
     click.echo(f"Done: {size_mb:,.1f} MB")
 
 
+@contextmanager
+def _ledger_errors() -> Iterator[None]:
+    """Show expected backup, restore and bring-over failures without a traceback."""
+    from ledgerlift.backup import BackupError
+
+    try:
+        yield
+    except (BackupError, SchemaError, sqlite3.Error, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _confirm_replacement(paths: Paths, new: dict[str, int], yes: bool) -> None:
+    """Show what a prepared ledger holds, then swap it in or throw it away."""
+    from ledgerlift.backup import activate, current_counts, discard
+
+    current = current_counts(paths)
+    try:
+        click.echo(f"{'':<20} {'Current':>10} {'New':>10}")
+        for name, count in new.items():
+            click.echo(f"{name:<20} {current[name] if current else '-':>10} {count:>10}")
+        if new["raw files"] < new["source files"]:
+            click.echo(
+                "Some statement files are missing. Their transactions are included, "
+                "but they can't be reprocessed."
+            )
+        if not yes:
+            click.confirm("Replace the current ledger with the new one?", abort=True)
+        with _ledger_errors():
+            previous = activate(paths)
+    finally:
+        discard(paths)
+    click.echo(f"Done. Your ledger is in {paths.db.parent}")
+    if previous is not None:
+        click.echo(f"The previous ledger was kept in {previous}")
+
+
 @cli.command()
-def run() -> None:
+@click.argument("archive", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--yes", "-y", is_flag=True, help="Replace the current ledger without asking")
+@click.pass_obj
+def restore(paths: Paths, archive: Path, yes: bool) -> None:
+    """Replace the ledger with one from a backup zip. The current one is kept aside."""
+    from ledgerlift.backup import prepare_restore
+
+    with _ledger_errors():
+        new = prepare_restore(paths, archive)
+    _confirm_replacement(paths, new, yes)
+
+
+@cli.command()
+@click.option(
+    "--from",
+    "source",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="A LedgerLift checkout, vault or data folder.",
+)
+@click.option("--yes", "-y", is_flag=True, help="Replace the current ledger without asking")
+@click.pass_obj
+def adopt(paths: Paths, source: Path, yes: bool) -> None:
+    """Copy an existing ledger into LedgerLift's own folder. The original is not changed."""
+    from ledgerlift.backup import prepare_adopt
+
+    with _ledger_errors():
+        new = prepare_adopt(paths, source)
+    _confirm_replacement(paths, new, yes)
+
+
+@cli.command()
+@click.pass_obj
+def run(paths: Paths) -> None:
     """Run the full pipeline: scan -> parse -> enrich -> transfers -> export."""
     from ledgerlift.pipeline import (
         enrich_all,
@@ -853,15 +913,14 @@ def run() -> None:
         scan as do_scan,
     )
 
-    db_path = init_db()
-    conn = get_connection(db_path)
+    conn = _open_ledger(paths)
 
     click.echo("Scanning...")
-    scan_counts = do_scan(conn)
+    scan_counts = do_scan(conn, paths)
     click.echo(f"  Found {scan_counts['total']} files ({scan_counts['new']} new)")
 
     click.echo("Parsing...")
-    parse_counts = parse_all(conn)
+    parse_counts = parse_all(conn, paths)
     click.echo(
         f"  Parsed {parse_counts['parsed']}, "
         f"skipped {parse_counts['skipped']}, "
@@ -870,7 +929,7 @@ def run() -> None:
     _check_parse_results(conn, parse_counts)
 
     click.echo("Enriching...")
-    enrich_counts = enrich_all(conn)
+    enrich_counts = enrich_all(conn, paths)
     click.echo(
         f"  Resolved {enrich_counts['resolved_merchants']}/{enrich_counts['total']} merchants, "
         f"{enrich_counts['resolved_categories']}/{enrich_counts['total']} categories"
@@ -881,7 +940,7 @@ def run() -> None:
     click.echo(f"  {transfer_counts['pairs']} transfer pairs matched")
 
     click.echo("Exporting...")
-    export_counts = do_export(conn)
+    export_counts = do_export(conn, paths)
     click.echo(f"  Exported {export_counts['exported']} transactions")
 
     click.echo("Done.")
@@ -894,9 +953,10 @@ def run() -> None:
     is_flag=True,
     help="Force reparse and re-enrichment of every file.",
 )
-def e2e(force: bool) -> None:
+@click.pass_obj
+def e2e(paths: Paths, force: bool) -> None:
     """Run the full end-to-end pipeline: intake -> scan -> parse -> enrich -> transfers -> export."""
-    from ledgerlift.intake import STATEMENTS_DIR, run_intake
+    from ledgerlift.intake import run_intake
     from ledgerlift.pipeline import (
         enrich_all,
         export as do_export,
@@ -905,15 +965,14 @@ def e2e(force: bool) -> None:
         scan as do_scan,
     )
 
-    db_path = init_db()
-    conn = get_connection(db_path)
+    conn = _open_ledger(paths)
 
     if force:
         click.echo("Force reprocess: validating each replacement before saving...")
 
     click.echo("Intake...")
-    if STATEMENTS_DIR.exists():
-        results = run_intake(interactive=False)
+    if paths.statements.exists():
+        results = run_intake(conn, paths, interactive=False)
         copied = sum(1 for r in results if r.copied)
         skipped = sum(1 for r in results if not r.copied)
         click.echo(f"  Copied {copied}, skipped {skipped}")
@@ -921,15 +980,15 @@ def e2e(force: bool) -> None:
         click.echo("  No statements directory, skipping")
 
     click.echo("Scanning...")
-    scan_counts = do_scan(conn)
+    scan_counts = do_scan(conn, paths)
     click.echo(f"  Found {scan_counts['total']} files ({scan_counts['new']} new)")
 
     if scan_counts["total"] == 0:
-        click.echo("No source files found. Add PDFs/CSVs to data/raw/ and re-run.")
+        click.echo(f"No source files found. Add PDFs/CSVs to {paths.raw} and re-run.")
         return
 
     click.echo("Parsing..." + (" (force)" if force else ""))
-    parse_counts = parse_all(conn, force=force)
+    parse_counts = parse_all(conn, paths, force=force)
     click.echo(
         f"  Parsed {parse_counts['parsed']}, "
         f"skipped {parse_counts['skipped']}, "
@@ -938,7 +997,7 @@ def e2e(force: bool) -> None:
     _check_parse_results(conn, parse_counts)
 
     click.echo("Enriching..." + (" (force)" if force else ""))
-    enrich_counts = enrich_all(conn, force=force)
+    enrich_counts = enrich_all(conn, paths, force=force)
     click.echo(
         f"  Resolved {enrich_counts['resolved_merchants']}/{enrich_counts['total']} merchants, "
         f"{enrich_counts['resolved_categories']}/{enrich_counts['total']} categories"
@@ -949,7 +1008,7 @@ def e2e(force: bool) -> None:
     click.echo(f"  {transfer_counts['pairs']} transfer pairs matched")
 
     click.echo("Exporting...")
-    export_counts = do_export(conn)
+    export_counts = do_export(conn, paths)
     click.echo(f"  Exported {export_counts['exported']} transactions")
 
     click.echo("Done.")

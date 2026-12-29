@@ -8,14 +8,11 @@ from ledgerlift import pipeline, store
 from ledgerlift.models import Direction, ParsedStatement, RawTransaction, StatementMetadata
 
 
-def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, tmp_path, monkeypatch):
+def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, paths, monkeypatch):
     _, conn = tmp_db
-    raw = tmp_path / "raw"
-    source = raw / "demo" / "credit" / "2025" / "statement.pdf"
+    source = paths.raw / "demo" / "credit" / "2025" / "statement.pdf"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"synthetic review statement")
-    monkeypatch.setattr(pipeline, "RAW_DIR", raw)
-    monkeypatch.setattr(pipeline, "ensure_dirs", lambda: None)
 
     def parse(path: Path, file_hash: str) -> ParsedStatement:
         return ParsedStatement(
@@ -43,8 +40,8 @@ def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, tmp_path, m
         "VALUES('demo_retailer', 100, 'contains', 'costco', 'Costco', 'Groceries', 'user')"
     )
     conn.commit()
-    assert pipeline.parse_file(conn, source, "demo", "credit")
-    pipeline.enrich_all(conn, force=True)
+    assert pipeline.parse_file(conn, paths, source, "demo", "credit")
+    pipeline.enrich_all(conn, paths, force=True)
     original = conn.execute("SELECT * FROM transactions ORDER BY transaction_date").fetchall()
     assert [r["category_normalized"] for r in original] == ["Groceries"] * 3
     decisions = [("Groceries", None), ("Shopping", "Furniture"), ("Shopping", "Technology")]
@@ -59,7 +56,7 @@ def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, tmp_path, m
         )
     conn.commit()
     store.set_meta(conn, "enrichment_dirty", "1")
-    pipeline.enrich_all(conn, force=True)
+    pipeline.enrich_all(conn, paths, force=True)
 
     def assert_decisions():
         rows = conn.execute("SELECT * FROM transactions ORDER BY transaction_date").fetchall()
@@ -72,7 +69,7 @@ def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, tmp_path, m
         assert store.get_meta(conn, "enrichment_dirty") == "0"
 
     assert_decisions()
-    assert pipeline.parse_file(conn, source, "demo", "credit", force=True)
-    pipeline.enrich_all(conn)
+    assert pipeline.parse_file(conn, paths, source, "demo", "credit", force=True)
+    pipeline.enrich_all(conn, paths)
     assert_decisions()
     assert conn.execute("SELECT COUNT(*) FROM category_overrides").fetchone()[0] == 3

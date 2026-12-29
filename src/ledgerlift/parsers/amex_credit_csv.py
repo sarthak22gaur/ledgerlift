@@ -45,7 +45,7 @@ EXPECTED_COLUMNS = {
 def is_amex_csv(path: Path) -> bool:
     """Check if a CSV file looks like an Amex activity export by inspecting its header."""
     try:
-        with open(path, newline="") as f:
+        with open(path, newline="", encoding="utf-8") as f:
             reader = csv.reader(f)
             header = next(reader, None)
             if header is None:
@@ -72,7 +72,7 @@ class AmexCreditCSVParser(BaseParser):
         warnings: list[str] = []
 
         try:
-            with open(csv_path, newline="") as f:
+            with open(csv_path, newline="", encoding="utf-8") as f:
                 full_text = f.read()
         except Exception as e:
             raise ParseError(f"Failed to read {csv_path}: {e}") from e

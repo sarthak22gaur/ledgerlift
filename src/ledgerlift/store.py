@@ -1,56 +1,28 @@
 from __future__ import annotations
 
-import importlib
+import hashlib
 import json
 import logging
-import os
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from ledgerlift import migrations
+from ledgerlift.migrations import CURRENT_SCHEMA_VERSION
+from ledgerlift.paths import DB_ENV_VAR, Paths, read_resource, resolve_paths
+
 logger = logging.getLogger(__name__)
-
-CURRENT_SCHEMA_VERSION = 3
-
-_SCHEMA_PATH = Path(__file__).parent / "schema.sql"
-
-_DB_ENV_VAR = "LEDGERLIFT_DB"
-_VAULT_ENV_VAR = "LEDGERLIFT_VAULT"
-
-_VAULT_YAML_NAMES = (
-    "merchants.yaml",
-    "categories.yaml",
-    "merchant_overrides.yaml",
-    "category_overrides.yaml",
-    "accounts.yaml",
-    "internal_counterparties.yaml",
-)
-
-
-def vault_dir() -> Path | None:
-    val = os.environ.get(_VAULT_ENV_VAR)
-    return Path(val).expanduser().resolve() if val else None
 
 
 def resolve_db_path(db_path: Path | None = None) -> Path:
-    """Return the resolved path: explicit arg > $LEDGERLIFT_DB > $LEDGERLIFT_VAULT/ledgerlift.sqlite > default STATE_DIR."""
+    """Return the resolved path: explicit arg > $LEDGERLIFT_DB > $LEDGERLIFT_VAULT/ledgerlift.sqlite > home folder."""
     if db_path is not None:
         return Path(db_path).expanduser().resolve()
-
-    env_val = os.environ.get(_DB_ENV_VAR)
-    if env_val:
-        return Path(env_val).expanduser().resolve()
-
-    vault = vault_dir()
-    if vault is not None:
-        return vault / "ledgerlift.sqlite"
-
-    from ledgerlift.config import STATE_DIR  # noqa: PLC0415
-
-    return STATE_DIR / "ledgerlift.sqlite"
+    return resolve_paths().db
 
 
 _connection_cache: dict[Path, sqlite3.Connection] = {}
@@ -79,60 +51,10 @@ def _open_connection(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _create_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(_SCHEMA_PATH.read_text())
-    conn.commit()
-
-
-def _get_schema_version(conn: sqlite3.Connection) -> int | None:
-    row = conn.execute("SELECT version FROM schema_versions LIMIT 1").fetchone()
-    return row[0] if row else None
-
-
-def _set_schema_version(conn: sqlite3.Connection, version: int) -> None:
-    conn.execute("DELETE FROM schema_versions")
-    conn.execute("INSERT INTO schema_versions(version) VALUES (?)", (version,))
-    conn.commit()
-
-
-_ALL_TABLES = (
-    "pipeline_meta",
-    "schema_versions",
-    "source_files",
-    "statements",
-    "raw_transactions",
-    "transactions",
-    "merchant_rules",
-    "category_rules",
-    "merchant_overrides",
-    "category_overrides",
-    "accounts",
-    "internal_counterparties",
-)
-
-
-def _ensure_schema_version(conn: sqlite3.Connection) -> None:
-    has_versions_table = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_versions'"
-    ).fetchone()
-
-    if not has_versions_table:
-        return
-
-    version = _get_schema_version(conn)
-    if version is None or version == CURRENT_SCHEMA_VERSION:
-        return
-
-    logger.warning(
-        "Schema version %s→%s mismatch — dropping all tables and recreating",
-        version,
-        CURRENT_SCHEMA_VERSION,
-    )
-    drop_script = "PRAGMA foreign_keys=OFF;\n"
-    drop_script += "".join(f"DROP TABLE IF EXISTS {t};\n" for t in _ALL_TABLES)
-    drop_script += "PRAGMA foreign_keys=ON;\n"
-    conn.executescript(drop_script)
-    _create_schema(conn)
+def close_connections() -> None:
+    """Close every cached connection so the database file can be moved."""
+    while _connection_cache:
+        _connection_cache.popitem()[1].close()
 
 
 _PIPELINE_META_DEFAULTS: dict[str, str] = {
@@ -157,117 +79,105 @@ def _init_pipeline_meta(conn: sqlite3.Connection) -> None:
 
 
 def _load_yaml(path: Path) -> Any:
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         return yaml.safe_load(fh)
 
 
-def _seed_base_rules(conn: sqlite3.Connection) -> None:
-    from ledgerlift.config import (  # noqa: PLC0415
-        CATEGORY_RULES_BASE_PATH,
-        MERCHANT_RULES_BASE_PATH,
-        RULES_DIR,
-    )
+def _seed_base_rules(conn: sqlite3.Connection, rules_dir: Path) -> None:
+    existing = conn.execute(
+        "SELECT COUNT(*) FROM merchant_rules WHERE source='base'"
+    ).fetchone()[0]
+    if existing == 0:
+        data = yaml.safe_load(read_resource("resources/merchants.base.yaml"))
+        raw_rules: list[dict[str, Any]] = data.get("rules", []) if data else []
 
-    if MERCHANT_RULES_BASE_PATH.exists():
-        existing = conn.execute(
-            "SELECT COUNT(*) FROM merchant_rules WHERE source='base'"
-        ).fetchone()[0]
-        if existing == 0:
-            data = _load_yaml(MERCHANT_RULES_BASE_PATH)
-            raw_rules: list[dict[str, Any]] = data.get("rules", []) if data else []
+        deduped: dict[str, dict[str, Any]] = {}
+        for rule in raw_rules:
+            deduped[rule["id"]] = rule
 
-            deduped: dict[str, dict[str, Any]] = {}
-            for rule in raw_rules:
-                deduped[rule["id"]] = rule
-
-            rows = []
-            for rule in deduped.values():
-                match = rule.get("match", {})
-                rows.append(
-                    (
-                        rule["id"],
-                        rule.get("priority", 0),
-                        match.get("type", ""),
-                        match.get("pattern", ""),
-                        rule.get("canonical_merchant", ""),
-                        rule.get("category"),
-                        rule.get("subcategory"),
-                        "base",
-                    )
+        rows = []
+        for rule in deduped.values():
+            match = rule.get("match", {})
+            rows.append(
+                (
+                    rule["id"],
+                    rule.get("priority", 0),
+                    match.get("type", ""),
+                    match.get("pattern", ""),
+                    rule.get("canonical_merchant", ""),
+                    rule.get("category"),
+                    rule.get("subcategory"),
+                    "base",
                 )
-
-            conn.executemany(
-                """
-                INSERT INTO merchant_rules
-                    (id, priority, match_type, match_pattern, canonical_merchant,
-                     category, subcategory, source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
             )
-            conn.commit()
-    else:
-        logger.warning("Merchant base rules not found at %s — skipping seed", MERCHANT_RULES_BASE_PATH)
 
-    if CATEGORY_RULES_BASE_PATH.exists():
-        existing_cat = conn.execute(
-            "SELECT COUNT(*) FROM category_rules WHERE source='base'"
-        ).fetchone()[0]
-        if existing_cat == 0:
-            data = _load_yaml(CATEGORY_RULES_BASE_PATH)
-            raw_rules = data.get("rules", []) if data else []
+        conn.executemany(
+            """
+            INSERT INTO merchant_rules
+                (id, priority, match_type, match_pattern, canonical_merchant,
+                 category, subcategory, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        conn.commit()
 
-            deduped = {}
-            for rule in raw_rules:
-                deduped[rule["id"]] = rule
+    existing_cat = conn.execute(
+        "SELECT COUNT(*) FROM category_rules WHERE source='base'"
+    ).fetchone()[0]
+    if existing_cat == 0:
+        data = yaml.safe_load(read_resource("resources/categories.base.yaml"))
+        raw_rules = data.get("rules", []) if data else []
 
-            rows_cat = []
-            for rule in deduped.values():
-                when = rule.get("when", {})
-                assign = rule.get("assign", {})
-                merchant_normalized = when.get("merchant_normalized")
-                if isinstance(merchant_normalized, list):
-                    merchant_normalized = json.dumps(merchant_normalized)
+        deduped = {}
+        for rule in raw_rules:
+            deduped[rule["id"]] = rule
 
-                txn_type = when.get("transaction_type")
-                if isinstance(txn_type, list):
-                    txn_type = json.dumps(txn_type)
-                elif isinstance(txn_type, str):
-                    txn_type = json.dumps([txn_type])
+        rows_cat = []
+        for rule in deduped.values():
+            when = rule.get("when", {})
+            assign = rule.get("assign", {})
+            merchant_normalized = when.get("merchant_normalized")
+            if isinstance(merchant_normalized, list):
+                merchant_normalized = json.dumps(merchant_normalized)
 
-                rows_cat.append(
-                    (
-                        rule["id"],
-                        rule.get("priority", 0),
-                        merchant_normalized,
-                        when.get("description_regex"),
-                        txn_type,
-                        when.get("direction"),
-                        when.get("institution"),
-                        when.get("account_name"),
-                        assign.get("category", ""),
-                        assign.get("subcategory"),
-                        assign.get("confidence"),
-                        "base",
-                    )
+            txn_type = when.get("transaction_type")
+            if isinstance(txn_type, list):
+                txn_type = json.dumps(txn_type)
+            elif isinstance(txn_type, str):
+                txn_type = json.dumps([txn_type])
+
+            rows_cat.append(
+                (
+                    rule["id"],
+                    rule.get("priority", 0),
+                    merchant_normalized,
+                    when.get("description_regex"),
+                    txn_type,
+                    when.get("direction"),
+                    when.get("institution"),
+                    when.get("account_name"),
+                    assign.get("category", ""),
+                    assign.get("subcategory"),
+                    assign.get("confidence"),
+                    "base",
                 )
-
-            conn.executemany(
-                """
-                INSERT INTO category_rules
-                    (id, priority, when_merchant_normalized, when_description_regex,
-                     when_transaction_type, when_direction, when_institution,
-                     when_account_name, assign_category, assign_subcategory,
-                     assign_confidence, source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows_cat,
             )
-            conn.commit()
-    else:
-        logger.warning("Category base rules not found at %s — skipping seed", CATEGORY_RULES_BASE_PATH)
 
-    counterparties_path = RULES_DIR / "internal_counterparties.yaml"
+        conn.executemany(
+            """
+            INSERT INTO category_rules
+                (id, priority, when_merchant_normalized, when_description_regex,
+                 when_transaction_type, when_direction, when_institution,
+                 when_account_name, assign_category, assign_subcategory,
+                 assign_confidence, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows_cat,
+        )
+        conn.commit()
+
+    counterparties_path = rules_dir / "internal_counterparties.yaml"
     if counterparties_path.exists():
         data = _load_yaml(counterparties_path)
         names: list[str] = data.get("counterparties", []) if data else []
@@ -281,17 +191,15 @@ def _seed_base_rules(conn: sqlite3.Connection) -> None:
         logger.warning("internal_counterparties.yaml not found at %s — skipping seed", counterparties_path)
 
 
-def _migrate_accounts_yaml(conn: sqlite3.Connection) -> None:
+def _migrate_accounts_yaml(conn: sqlite3.Connection, rules_dir: Path) -> None:
     """One-shot migration: import accounts.yaml into the accounts table.
 
     Called from init_db() after schema creation and base-rule seeding.
     No-ops if:
-      - data/rules/accounts.yaml does not exist, OR
+      - accounts.yaml does not exist in the rules folder, OR
       - the accounts table already has rows (SQLite is already authoritative).
     """
-    from ledgerlift.config import RULES_DIR  # noqa: PLC0415
-
-    accounts_yaml_path = RULES_DIR / "accounts.yaml"
+    accounts_yaml_path = rules_dir / "accounts.yaml"
 
     if not accounts_yaml_path.exists():
         return
@@ -342,6 +250,9 @@ def _migrate_accounts_yaml(conn: sqlite3.Connection) -> None:
     )
 
 
+# The importers below leave the commit to their caller, so several files can share one transaction.
+
+
 def _import_merchants_yaml(conn: sqlite3.Connection, path: Path) -> int:
     data = _load_yaml(path)
     if not data:
@@ -374,7 +285,6 @@ def _import_merchants_yaml(conn: sqlite3.Connection, path: Path) -> int:
         """,
         rows,
     )
-    conn.commit()
     return len(rows)
 
 
@@ -425,72 +335,77 @@ def _import_categories_yaml(conn: sqlite3.Connection, path: Path) -> int:
         """,
         rows,
     )
-    conn.commit()
     return len(rows)
+
+
+def _derived_override_id(fields: tuple) -> str:
+    return "import:" + hashlib.sha256(json.dumps(fields, default=str).encode()).hexdigest()[:16]
+
+
+def _import_overrides_yaml(conn: sqlite3.Connection, table: str, path: Path) -> int:
+    data = _load_yaml(path)
+    entries: list[dict[str, Any]] = (data.get("overrides") if data else None) or []
+    by_id: dict[str, tuple] = {}
+    for e in entries:
+        fields = (
+            e.get("pattern"),
+            e.get("transaction_id"),
+            e.get("merchant") or e.get("canonical_merchant"),  # older files use the second key
+            e.get("category"),
+            e.get("subcategory"),
+        )
+        # Older files have no id. Derive a stable one so the override can be edited and
+        # importing the file again doesn't add it twice. The same goes for an id already
+        # used in this file by a different override.
+        override_id = str(e["id"]) if e.get("id") else _derived_override_id(fields)
+        if by_id.get(override_id, fields) != fields:
+            override_id = _derived_override_id(fields)
+        while by_id.get(override_id, fields) != fields:
+            override_id = _derived_override_id((override_id, *fields))
+        by_id[override_id] = fields
+    conn.executemany(
+        f"INSERT INTO {table} (id, pattern, transaction_id, merchant, category, subcategory) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET pattern=excluded.pattern, "
+        "transaction_id=excluded.transaction_id, merchant=excluded.merchant, "
+        "category=excluded.category, subcategory=excluded.subcategory",
+        [(override_id, *fields) for override_id, fields in by_id.items()],
+    )
+    return len(by_id)
 
 
 def _import_merchant_overrides_yaml(conn: sqlite3.Connection, path: Path) -> int:
-    data = _load_yaml(path)
-    if not data:
-        return 0
-    entries: list[dict[str, Any]] = data.get("overrides", [])
-    if not entries:
-        return 0
-    rows = [(e["transaction_id"], e.get("canonical_merchant"), e.get("category"), e.get("subcategory")) for e in entries if "transaction_id" in e]
-    if not rows:
-        return 0
-    conn.executemany(
-        "INSERT OR IGNORE INTO merchant_overrides (transaction_id, canonical_merchant, category, subcategory) VALUES (?, ?, ?, ?)",
-        rows,
-    )
-    conn.commit()
-    return len(rows)
+    return _import_overrides_yaml(conn, "merchant_overrides", path)
 
 
 def _import_category_overrides_yaml(conn: sqlite3.Connection, path: Path) -> int:
-    data = _load_yaml(path)
-    if not data:
-        return 0
-    entries: list[dict[str, Any]] = data.get("overrides", [])
-    if not entries:
-        return 0
-    rows = [(e["transaction_id"], e.get("category"), e.get("subcategory")) for e in entries if "transaction_id" in e]
-    if not rows:
-        return 0
-    conn.executemany(
-        "INSERT OR IGNORE INTO category_overrides (transaction_id, category, subcategory) VALUES (?, ?, ?)",
-        rows,
-    )
-    conn.commit()
-    return len(rows)
+    return _import_overrides_yaml(conn, "category_overrides", path)
 
 
 def _import_accounts_yaml_from_path(conn: sqlite3.Connection, path: Path) -> int:
-    try:
-        data = _load_yaml(path)
-    except Exception:
-        logger.exception("Failed to load %s — skipping accounts import", path)
-        return 0
+    data = _load_yaml(path)
     if not data or "accounts" not in data:
         return 0
-    entries: list[dict[str, Any]] = list(data["accounts"])
-    if not entries:
-        return 0
     rows = []
-    for entry in entries:
+    seen = set()
+    for entry in data["accounts"] or []:
+        last4 = str(entry["last4"]) if entry.get("last4") is not None else None
+        key = (last4, entry.get("institution", ""), entry.get("account_name") or entry.get("account", ""))
+        if last4 is not None and key in seen:
+            logger.warning("%s lists %s/%s more than once; the last entry is used", path.name, *key[1:])
+        seen.add(key)
         rows.append((
-            str(entry["last4"]) if entry.get("last4") is not None else None,
-            entry.get("institution", ""),
-            entry.get("account_name") or entry.get("account", ""),
+            *key,
             str(entry["opened_date"]) if entry.get("opened_date") is not None else None,
             str(entry["closed_date"]) if entry.get("closed_date") is not None else None,
         ))
+    # Accounts without a last4 never conflict, so each entry adds a row.
     conn.executemany(
-        "INSERT OR IGNORE INTO accounts (last4, institution, account_name, opened_date, closed_date) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO accounts (last4, institution, account_name, opened_date, closed_date) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(institution, account_name, last4) DO UPDATE SET "
+        "opened_date=excluded.opened_date, closed_date=excluded.closed_date",
         rows,
     )
-    conn.commit()
-    return len(rows)
+    return sum(1 for row in rows if row[0] is None) + sum(1 for key in seen if key[0] is not None)
 
 
 def _import_counterparties_yaml(conn: sqlite3.Connection, path: Path) -> int:
@@ -500,19 +415,47 @@ def _import_counterparties_yaml(conn: sqlite3.Connection, path: Path) -> int:
     names: list[str] = data.get("counterparties", [])
     if not names:
         return 0
-    conn.executemany(
+    cursor = conn.executemany(
         "INSERT OR IGNORE INTO internal_counterparties(name) VALUES (?)",
         [(n,) for n in names],
     )
-    conn.commit()
-    return len(names)
+    return cursor.rowcount  # names already present are not counted
 
 
-def _import_vault_yamls(conn: sqlite3.Connection) -> None:
-    vault = vault_dir()
-    if vault is None:
-        return
+# File name -> (top-level key, statement clearing what the file replaces, importer).
+RULE_FILES = {
+    "merchants.yaml": ("rules", "DELETE FROM merchant_rules WHERE source='user'", _import_merchants_yaml),
+    "categories.yaml": ("rules", "DELETE FROM category_rules WHERE source='user'", _import_categories_yaml),
+    "merchant_overrides.yaml": ("overrides", "DELETE FROM merchant_overrides", _import_merchant_overrides_yaml),
+    "category_overrides.yaml": ("overrides", "DELETE FROM category_overrides", _import_category_overrides_yaml),
+    "accounts.yaml": ("accounts", "DELETE FROM accounts", _import_accounts_yaml_from_path),
+    "internal_counterparties.yaml": (
+        "counterparties", "DELETE FROM internal_counterparties", _import_counterparties_yaml,
+    ),
+}
 
+
+def import_rules_dir(conn: sqlite3.Connection, folder: Path) -> dict[str, int | None]:
+    """Replace rules with the YAML files in a folder, all or nothing.
+
+    Returns the entry count per file, or None for a file that isn't there.
+    """
+    counts: dict[str, int | None] = {}
+    with conn:
+        for filename, (key, clear_sql, importer) in RULE_FILES.items():
+            path = folder / filename
+            if not path.exists():
+                counts[filename] = None
+                continue
+            data = _load_yaml(path)
+            if not isinstance(data, dict) or key not in data:
+                raise ValueError(f"{filename} has no top-level '{key}:' list")
+            conn.execute(clear_sql)
+            counts[filename] = importer(conn, path)
+    return counts
+
+
+def _import_vault_yamls(conn: sqlite3.Connection, vault: Path) -> None:
     mr_count = 0
     cr_count = 0
     mo_count = 0
@@ -564,11 +507,9 @@ def _import_vault_yamls(conn: sqlite3.Connection) -> None:
         )
 
 
-def _auto_export_vault(conn: sqlite3.Connection) -> None:
-    vault = vault_dir()
-    if vault is None:
-        return
-    if os.environ.get(_DB_ENV_VAR):
+def _auto_export_vault(conn: sqlite3.Connection, paths: Paths) -> None:
+    vault = paths.vault
+    if vault is None or paths.db_env_var == DB_ENV_VAR:
         return
 
     try:
@@ -610,7 +551,7 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
             for r in mr_rows
         ]
     }
-    (out / "merchants.yaml").write_text(yaml.dump(mr_data, allow_unicode=True, sort_keys=False))
+    (out / "merchants.yaml").write_text(yaml.dump(mr_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
     cr_rows = conn.execute(
         """
@@ -661,15 +602,15 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
         }.items() if v is not None}
         cr_list.append({"id": r["id"], "priority": r["priority"], "when": when, "assign": assign})
     cr_data: dict[str, Any] = {"rules": cr_list}
-    (out / "categories.yaml").write_text(yaml.dump(cr_data, allow_unicode=True, sort_keys=False))
+    (out / "categories.yaml").write_text(yaml.dump(cr_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
     mo_rows = conn.execute("SELECT * FROM merchant_overrides").fetchall()
     mo_data: dict[str, Any] = {"overrides": [dict(r) for r in mo_rows]}
-    (out / "merchant_overrides.yaml").write_text(yaml.dump(mo_data, allow_unicode=True, sort_keys=False))
+    (out / "merchant_overrides.yaml").write_text(yaml.dump(mo_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
     co_rows = conn.execute("SELECT * FROM category_overrides").fetchall()
     co_data: dict[str, Any] = {"overrides": [dict(r) for r in co_rows]}
-    (out / "category_overrides.yaml").write_text(yaml.dump(co_data, allow_unicode=True, sort_keys=False))
+    (out / "category_overrides.yaml").write_text(yaml.dump(co_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
     acc_rows = conn.execute(
         "SELECT last4, institution, account_name, opened_date, closed_date FROM accounts"
@@ -677,30 +618,32 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
     acc_data: dict[str, Any] = {
         "accounts": [{k: v for k, v in dict(r).items() if v is not None} for r in acc_rows]
     }
-    (out / "accounts.yaml").write_text(yaml.dump(acc_data, allow_unicode=True, sort_keys=False))
+    (out / "accounts.yaml").write_text(yaml.dump(acc_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
     ic_names = [r[0] for r in conn.execute("SELECT name FROM internal_counterparties").fetchall()]
     ic_data: dict[str, Any] = {"counterparties": ic_names}
-    (out / "internal_counterparties.yaml").write_text(yaml.dump(ic_data, allow_unicode=True, sort_keys=False))
+    (out / "internal_counterparties.yaml").write_text(yaml.dump(ic_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
-def init_db(db_path: Path | None = None) -> Path:
-    resolved = resolve_db_path(db_path)
-    resolved.parent.mkdir(parents=True, exist_ok=True)
+def init_db(db_path: Path | None = None, paths: Paths | None = None) -> Path:
+    """Create, upgrade and seed the database. Raises SchemaError if it can't be used."""
+    paths = paths or resolve_paths()
+    resolved = resolve_db_path(db_path) if db_path is not None else paths.db
 
-    conn = get_connection(db_path)
+    if resolved.exists():
+        # Checked before opening normally, which would switch the file to WAL mode.
+        migrations.upgrade(resolved, paths.backups)
 
-    _ensure_schema_version(conn)
-    _create_schema(conn)
-
-    version = _get_schema_version(conn)
-    if version is None:
-        _set_schema_version(conn, CURRENT_SCHEMA_VERSION)
-
-    _init_pipeline_meta(conn)
-    _seed_base_rules(conn)
-    _migrate_accounts_yaml(conn)
-    _import_vault_yamls(conn)
+    with closing(_open_connection(resolved)) as conn:
+        migrations.create_schema(conn)
+        first_time = get_meta(conn, "schema_initialized_at") is None
+        _seed_base_rules(conn, paths.rules)
+        _migrate_accounts_yaml(conn, paths.rules)
+        # Later runs must not import: a table can be empty because its last row was deleted.
+        if first_time and paths.vault is not None:
+            with conn:
+                _import_vault_yamls(conn, paths.vault)
+        _init_pipeline_meta(conn)  # last, so that a failed first import is tried again
 
     return resolved
 
