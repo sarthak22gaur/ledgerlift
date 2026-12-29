@@ -5,6 +5,7 @@ import json
 import logging
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -452,6 +453,8 @@ def import_rules_dir(conn: sqlite3.Connection, folder: Path) -> dict[str, int | 
                 raise ValueError(f"{filename} has no top-level '{key}:' list")
             conn.execute(clear_sql)
             counts[filename] = importer(conn, path)
+        if any(count is not None for count in counts.values()):
+            mark_rules_changed(conn)
     return counts
 
 
@@ -948,6 +951,65 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
         (key, value),
     )
     conn.commit()
+
+
+# Everything a user can edit that feeds enrichment, plus accounts, which the dashboard
+# also reports as a rule change.
+_RULE_TABLES = (
+    "merchant_rules",
+    "category_rules",
+    "merchant_overrides",
+    "category_overrides",
+    "internal_counterparties",
+    "accounts",
+)
+
+
+@dataclass(frozen=True)
+class RulesState:
+    revision: int
+    digest: str
+
+
+def mark_rules_changed(conn: sqlite3.Connection) -> None:
+    """Record a rule edit. The caller commits it together with the edit."""
+    conn.execute(
+        "INSERT INTO pipeline_meta (key, value) VALUES ('rules_revision', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
+    )
+    conn.execute("INSERT OR REPLACE INTO pipeline_meta (key, value) VALUES ('enrichment_dirty', '1')")
+
+
+def read_rules_state(conn: sqlite3.Connection) -> RulesState:
+    """Identify the current rules. Read this before loading them for an enrichment run.
+
+    The dashboard edits rules without raising the revision, so their content is compared too.
+    """
+    digest = hashlib.sha256()
+    for table in _RULE_TABLES:
+        for row in conn.execute(f"SELECT * FROM {table}"):
+            digest.update(repr((table, *row)).encode())
+    return RulesState(int(get_meta(conn, "rules_revision") or 0), digest.hexdigest())
+
+
+def record_enrichment(conn: sqlite3.Connection, started: RulesState, now_iso: str) -> None:
+    """Record a finished run, leaving rules edited since it started marked as pending."""
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = read_rules_state(conn)
+        dirty = "0"
+        if current != started:
+            dirty = "1"
+            if current.revision == started.revision:
+                mark_rules_changed(conn)
+        conn.executemany(
+            "INSERT OR REPLACE INTO pipeline_meta (key, value) VALUES (?, ?)",
+            [
+                ("enriched_revision", str(started.revision)),
+                ("enrichment_dirty", dirty),
+                ("last_enriched_at", now_iso),
+            ],
+        )
 
 
 def list_merchant_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:

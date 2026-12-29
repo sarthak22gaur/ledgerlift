@@ -66,6 +66,14 @@ cd apps/dashboard
 npm test
 ```
 
+### Python and TypeScript results
+
+`tests/test_parity.py` compares the Python data layer with results recorded from the dashboard's TypeScript one, over made-up ledgers. The databases and calls are in `tests/parity/scenarios.py`, and the results are in `tests/parity/expected/`. After changing the scenarios, `demo.py` or the TypeScript queries, record them again from the repo root and review the diff:
+
+```bash
+python -m tests.parity.record   # needs the dashboard's npm packages
+```
+
 ## Submitting a Pull Request
 
 1. Fork the repository and create a feature branch from `main`.

@@ -33,6 +33,11 @@ class Paths:
     db_env_var: str | None = None  # the variable that placed the database, if any
     checkout: bool = False  # True for the data/ layout of a source checkout
 
+    @property
+    def settings(self) -> Path:
+        """App settings. They belong to this computer, so they stay out of the ledger."""
+        return (self.home / "state" if self.checkout else self.home) / "settings.json"
+
     def ensure_dirs(self) -> None:
         """Create all required data directories if they don't exist."""
         for institution, accounts in SUPPORTED_SOURCES.items():

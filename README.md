@@ -220,6 +220,24 @@ npm run dev
 
 To point the dashboard at a hosted [Turso](https://turso.tech/) database, set `LEDGERLIFT_DB=libsql://your-db.turso.io` and `LIBSQL_AUTH_TOKEN=<token>`. Any `libsql://`, `https://`, or `wss://` value in `LEDGERLIFT_DB` is passed through to `@libsql/client` unchanged; filesystem resolution only applies when no URL scheme is present.
 
+### Local API (in progress)
+
+A Python server offers the dashboard's data and rule edits as JSON. It will replace the dashboard's own data layer; for now the dashboard does not use it.
+
+```bash
+python -m ledgerlift.server   # http://127.0.0.1:8437, or choose with --port
+```
+
+It only listens on this computer. While it runs, `ledgerlift` commands that change the ledger stop with a message, and commands that only read still work.
+
+If you put your own proxy in front of it, such as Tailscale Serve, list the proxy's hostname in `settings.json`. The file is in the LedgerLift folder (`data/state/` in a checkout), and changes apply at once:
+
+```json
+{"allowed_addresses": ["my-mac.example.ts.net"]}
+```
+
+A plain name means the default port; write `name:8443` for another one. **Anyone who can reach that address can read and change everything.** There is no login. The list only stops other websites from using your browser to reach LedgerLift, so limit access in the proxy itself.
+
 ### Dashboard pages
 
 | Page | URL | Description |

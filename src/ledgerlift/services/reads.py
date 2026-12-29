@@ -1,0 +1,227 @@
+"""Read-only views of the ledger."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import date, datetime, timezone
+from typing import Any
+
+from ledgerlift.services import monthly, queries, rules
+from ledgerlift.services.categorization import detect_categorization_review
+from ledgerlift.services.filters import FilterParams, without_dates
+
+Row = dict[str, Any]
+
+PAGE_SIZE = 50
+
+
+def _rows(conn: sqlite3.Connection, query: queries.Query) -> list[Row]:
+    return [dict(row) for row in conn.execute(*query)]
+
+
+def _page(data: list[Row], total: int, page: int, page_size: int) -> Row:
+    return {"data": data, "total": total, "page": page, "pageSize": page_size}
+
+
+def overview_metrics(conn: sqlite3.Connection, filters: FilterParams) -> Row:
+    return _rows(conn, queries.overview_metrics(filters))[0]
+
+
+def cashflow_series(conn: sqlite3.Connection, filters: FilterParams) -> list[Row]:
+    return _rows(conn, queries.cashflow_series(filters))
+
+
+def category_breakdown(conn: sqlite3.Connection, filters: FilterParams) -> list[Row]:
+    return _rows(conn, queries.category_breakdown(filters))
+
+
+def top_merchants(conn: sqlite3.Connection, filters: FilterParams, limit: int = 10) -> list[Row]:
+    return _rows(conn, queries.top_merchants(filters, limit))
+
+
+def all_merchants(
+    conn: sqlite3.Connection,
+    filters: FilterParams,
+    page: int = 1,
+    page_size: int = PAGE_SIZE,
+    sort_by: str = "amount",
+    sort_dir: str = "desc",
+) -> Row:
+    data = _rows(conn, queries.all_merchants(filters, page, page_size, sort_by, sort_dir))
+    total = _rows(conn, queries.all_merchants_count(filters))[0]["total"]
+    return _page(data, total, page, page_size)
+
+
+def transactions(
+    conn: sqlite3.Connection,
+    filters: FilterParams,
+    page: int = 1,
+    page_size: int = PAGE_SIZE,
+    sort_by: str = "transaction_date",
+    sort_dir: str = "desc",
+) -> Row:
+    data = _rows(conn, queries.transactions(filters, page, page_size, sort_by, sort_dir))
+    total = _rows(conn, queries.transactions_count(filters))[0]["total"]
+    return _page(data, total, page, page_size)
+
+
+def transaction_by_id(conn: sqlite3.Connection, transaction_id: str) -> Row | None:
+    rows = _rows(conn, queries.transaction_by_id(transaction_id))
+    return rows[0] if rows else None
+
+
+def category_details(conn: sqlite3.Connection, category: str, filters: FilterParams) -> list[Row]:
+    return _rows(conn, queries.category_detail(category, filters))
+
+
+def merchant_details(conn: sqlite3.Connection, merchant: str, filters: FilterParams) -> list[Row]:
+    return _rows(conn, queries.merchant_detail(merchant, filters))
+
+
+def _paged(conn: sqlite3.Connection, query: queries.Query, page: int, page_size: int) -> Row:
+    rows = _rows(conn, query)
+    start = (page - 1) * page_size
+    return _page(rows[start : start + page_size], len(rows), page, page_size)
+
+
+def unresolved_transactions(
+    conn: sqlite3.Connection, filters: FilterParams, page: int = 1, page_size: int = PAGE_SIZE
+) -> Row:
+    return _paged(conn, queries.unresolved_transactions(filters), page, page_size)
+
+
+def transfer_candidates(
+    conn: sqlite3.Connection, filters: FilterParams, page: int = 1, page_size: int = PAGE_SIZE
+) -> Row:
+    return _paged(conn, queries.transfer_candidates(filters), page, page_size)
+
+
+def transfer_pairs(conn: sqlite3.Connection, filters: FilterParams) -> list[Row]:
+    return _rows(conn, queries.transfer_pairs(filters))
+
+
+def categorization_review(
+    conn: sqlite3.Connection, filters: FilterParams, page: int = 1, page_size: int = PAGE_SIZE
+) -> Row:
+    return detect_categorization_review(
+        _rows(conn, queries.categorization_review_candidates(filters)),
+        _rows(conn, queries.categorization_review_baseline(filters)),
+        [*rules.list_category_overrides(conn), *rules.list_merchant_overrides(conn)],
+        page,
+        page_size,
+    )
+
+
+def account_summary(conn: sqlite3.Connection, filters: FilterParams) -> list[Row]:
+    return _rows(conn, queries.account_summary(filters))
+
+
+def calendar_year_series(conn: sqlite3.Connection, filters: FilterParams, metric: str) -> list[Row]:
+    return _rows(conn, queries.calendar_year_series(filters, metric))
+
+
+def calendar_month_series(
+    conn: sqlite3.Connection, filters: FilterParams, metric: str, year: str
+) -> list[Row]:
+    return _rows(conn, queries.calendar_month_series(filters, metric, year))
+
+
+def calendar_year_heatmap(
+    conn: sqlite3.Connection, filters: FilterParams, metric: str, year: str
+) -> list[Row]:
+    return _rows(conn, queries.calendar_year_heatmap(filters, metric, year))
+
+
+def calendar_day_heatmap(
+    conn: sqlite3.Connection, filters: FilterParams, metric: str, year: str, month: str
+) -> list[Row]:
+    return _rows(conn, queries.calendar_day_heatmap(filters, metric, year, month))
+
+
+def day_of_week_series(conn: sqlite3.Connection, filters: FilterParams, metric: str) -> list[Row]:
+    return _rows(conn, queries.day_of_week_series(filters, metric))
+
+
+def season_series(conn: sqlite3.Connection, filters: FilterParams, metric: str) -> list[Row]:
+    return _rows(conn, queries.season_series(filters, metric))
+
+
+def month_of_year_series(conn: sqlite3.Connection, filters: FilterParams, metric: str) -> list[Row]:
+    return _rows(conn, queries.month_of_year_series(filters, metric))
+
+
+def monthly_overview(
+    conn: sqlite3.Connection, requested_month: str | None, filters: FilterParams, today: date | None = None
+) -> Row:
+    """Describe one month. Without a valid month, use the newest one that has data."""
+    today = today or date.today()
+    scope = without_dates(filters)
+    latest = _rows(conn, queries.latest_transaction_date(scope))[0]["latestDate"]
+    month = (
+        monthly.parse_month(requested_month)
+        or (latest[:7] if latest else None)
+        or monthly.current_month(today)
+    )
+
+    def spending(window: dict[str, str]) -> list[Row]:
+        return _rows(conn, queries.monthly_spending({**scope, **window}))
+
+    whole = monthly.month_range(month)
+    selected: FilterParams = {**scope, **whole}
+    actual = spending(whole)
+    latest_in_month = actual[0]["latestDate"]
+    day = monthly.comparison_day(month, latest, latest_in_month, today)
+    window = monthly.month_range(month, day)
+    return {
+        "month": month,
+        **whole,
+        "filters": selected,
+        "latestImportedDate": latest,
+        "selectedLatestDate": latest_in_month,
+        "transactionCount": actual[0]["importedCount"],
+        "comparisonDay": day,
+        "comparisonEndDate": window["endDate"],
+        "categorySpending": sum(row["amount"] for row in actual),
+        "categories": monthly.compare_categories(
+            actual,
+            actual if window == whole else spending(window),
+            [spending(monthly.month_range(monthly.shift_month(month, -n), day)) for n in (1, 2, 3)],
+        ),
+        "merchants": top_merchants(conn, selected),
+        "metrics": overview_metrics(conn, selected),
+    }
+
+
+def date_range(conn: sqlite3.Connection, today: date | None = None) -> Row:
+    """Return the first and last transaction dates, or today for an empty ledger."""
+    first, last = conn.execute(
+        "SELECT CAST(MIN(transaction_date) AS TEXT) AS min_date, "
+        "CAST(MAX(transaction_date) AS TEXT) AS max_date FROM transactions"
+    ).fetchone()
+    fallback = (today or datetime.now(timezone.utc).date()).isoformat()
+    return {"minDate": first or fallback, "maxDate": last or fallback}
+
+
+def filter_options(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    def distinct(column: str, extra: str = "") -> list[str]:
+        return [
+            row[0]
+            for row in conn.execute(
+                f"SELECT DISTINCT {column} FROM transactions "
+                f"WHERE {column} IS NOT NULL{extra} ORDER BY {column}"
+            )
+        ]
+
+    return {
+        "institutions": distinct("institution"),
+        "accounts": distinct("account_name"),
+        "categories": distinct("category_normalized", " AND category_normalized != 'Uncategorized'"),
+        "merchants": distinct("merchant_normalized"),
+    }
+
+
+def rule_impact(conn: sqlite3.Connection, column: str, label: str) -> Row:
+    """Say how many transactions a rule labels, with a few recent ones."""
+    count, sample = conn.execute(*queries.rule_impact(column, label)).fetchone()
+    return {"count": count, "sample": json.loads(sample)}

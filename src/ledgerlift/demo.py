@@ -1,0 +1,259 @@
+"""Generate made-up ledgers. The same input always gives the same database."""
+
+from __future__ import annotations
+
+import hashlib
+import random
+import sqlite3
+from collections import defaultdict
+from collections.abc import Iterable
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+from ledgerlift import migrations
+
+_CREATED_AT = "2020-01-01T00:00:00+00:00"
+_OPENING_BALANCE = 2500.0
+
+
+@dataclass(frozen=True)
+class Account:
+    institution: str
+    name: str
+    type: str
+
+
+CHECKING = Account("chase", "checking", "checking")
+CHASE_CARD = Account("chase", "credit", "credit")
+AMEX_CARD = Account("amex", "credit", "credit")
+CASH = Account("wealthfront", "cash", "cash")
+
+
+@dataclass
+class Entry:
+    """One made-up transaction, already enriched. A negative amount is money out."""
+
+    account: Account
+    day: date
+    amount: float
+    description: str
+    merchant: str | None = None
+    category: str | None = "Uncategorized"
+    subcategory: str | None = None
+    merchant_rule: str | None = None
+    category_rule: str | None = None
+    confidence: float | None = 0.9
+    type: str = "purchase"
+    currency: str = "USD"
+    pair: str | None = None  # entries with the same value are one matched transfer
+    transfer: bool = False
+    payment: bool = False
+    raw_description: str | None = None
+
+
+def _digest(*parts: Any) -> str:
+    return hashlib.sha256(repr(parts).encode()).hexdigest()
+
+
+def _insert(conn: sqlite3.Connection, table: str, rows: list[dict[str, Any]]) -> None:
+    columns = list(rows[0])
+    conn.executemany(
+        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+        [tuple(row[column] for column in columns) for row in rows],
+    )
+
+
+def build_ledger(db: Path, entries: Iterable[Entry]) -> None:
+    """Create a database holding the entries, in one statement per account and month."""
+    statements: dict[tuple[Account, str], list[tuple[int, Entry]]] = defaultdict(list)
+    for index, entry in enumerate(entries):
+        statements[entry.account, entry.day.strftime("%Y-%m")].append((index, entry))
+
+    balances: dict[Account, float] = defaultdict(lambda: _OPENING_BALANCE)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        migrations.create_schema(conn)
+        for (account, month), items in sorted(
+            statements.items(), key=lambda item: (item[0][1], item[0][0].institution, item[0][0].name)
+        ):
+            _insert_statement(conn, account, month, items, balances)
+
+
+def _insert_statement(
+    conn: sqlite3.Connection,
+    account: Account,
+    month: str,
+    items: list[tuple[int, Entry]],
+    balances: dict[Account, float],
+) -> None:
+    file_hash = _digest(account, month)
+    statement_id = file_hash[:16]
+    start = date.fromisoformat(f"{month}-01")
+    end = (start + timedelta(days=31)).replace(day=1) - timedelta(days=1)
+    change = sum(entry.amount for _, entry in items)
+    beginning = balances[account]
+    # A card's balance is what is owed, so spending raises it.
+    ending = round(beginning + (-change if account.type == "credit" else change), 2)
+    balances[account] = ending
+    identity = {"institution": account.institution, "account_name": account.name}
+    parser = {"parser_name": "demo", "parser_version": "1"}
+
+    _insert(conn, "source_files", [{
+        "file_hash": file_hash,
+        "relative_path": f"{account.institution}/{account.name}/{month[:4]}/demo-{month}.pdf",
+        **identity,
+        "parse_status": "parsed",
+        "parsed_at": _CREATED_AT,
+        "enrich_status": "enriched",
+        "enriched_at": _CREATED_AT,
+        "enriched_transaction_count": len(items),
+        "created_at": _CREATED_AT,
+    }])
+    _insert(conn, "statements", [{
+        "id": statement_id,
+        "source_file_hash": file_hash,
+        **identity,
+        "account_type": account.type,
+        "statement_start_date": start.isoformat(),
+        "statement_end_date": end.isoformat(),
+        "beginning_balance": beginning,
+        "ending_balance": ending,
+        **parser,
+        "imported_at": _CREATED_AT,
+    }])
+    raw_rows, rows = [], []
+    for line, (index, entry) in enumerate(items):
+        description = entry.raw_description or entry.description
+        direction = "credit" if entry.amount > 0 else "debit"
+        raw_rows.append({
+            "statement_id": statement_id,
+            "line_number": line,
+            "raw_text": description,
+            "transaction_date": entry.day.isoformat(),
+            "description": description,
+            "amount": entry.amount,
+            "direction": direction,
+        })
+        rows.append({
+            "transaction_id": _digest(index, account, entry.day, entry.description)[:16],
+            "source_file_hash": file_hash,
+            "statement_id": statement_id,
+            **identity,
+            "account_type": account.type,
+            "statement_start_date": start.isoformat(),
+            "statement_end_date": end.isoformat(),
+            "transaction_date": entry.day.isoformat(),
+            "posted_date": (entry.day + timedelta(days=1)).isoformat(),
+            "description_raw": description,
+            "description_normalized": entry.description,
+            "amount": entry.amount,
+            "currency": entry.currency,
+            "direction": direction,
+            "transaction_type": entry.type,
+            "category_normalized": entry.category,
+            "subcategory_normalized": entry.subcategory,
+            "merchant_normalized": entry.merchant,
+            "merchant_confidence": 0.95 if entry.merchant_rule else 0.3,
+            "merchant_rule_id": entry.merchant_rule,
+            "category_confidence": entry.confidence,
+            "category_rule_id": entry.category_rule,
+            "is_transfer_candidate": int(entry.transfer),
+            "is_internal_payment_candidate": int(entry.payment),
+            "transfer_pair_id": _digest("pair", entry.pair)[:12] if entry.pair else None,
+            "transfer_match_confidence": 1.0 if entry.pair else None,
+            **parser,
+            "import_timestamp": _CREATED_AT,
+            "enriched_at": _CREATED_AT,
+        })
+    _insert(conn, "raw_transactions", raw_rows)
+    _insert(conn, "transactions", rows)
+
+
+# Merchant, description, category, subcategory, typical amount, purchases per month, card.
+_SPENDING = (
+    ("Costco", "COSTCO WHSE", "Groceries", None, 140, 2, AMEX_CARD),
+    ("Trader Joe's", "TRADER JOE S", "Groceries", None, 55, 4, CHASE_CARD),
+    ("Amazon", "AMAZON MKTPL", "Shopping", "Online Shopping", 38, 3, AMEX_CARD),
+    ("Target", "TARGET", "Shopping", None, 46, 1, CHASE_CARD),
+    ("Blue Door Cafe", "BLUE DOOR CAFE", "Dining", "Coffee", 7, 6, CHASE_CARD),
+    ("Noodle House", "NOODLE HOUSE", "Dining", None, 32, 3, AMEX_CARD),
+    ("Shell", "SHELL OIL", "Transportation", "Gas", 44, 2, CHASE_CARD),
+    ("City Transit", "CITY TRANSIT", "Transportation", "Transit", 3, 5, CHASE_CARD),
+)
+_MONTHLY_BILLS = (
+    (1, "Oakwood Apartments", "OAKWOOD APARTMENTS RENT", "Housing", 1850.0, CHECKING),
+    (6, "Bright Electric", "BRIGHT ELECTRIC UTILITY", "Utilities", 92.4, CHECKING),
+    (11, "Netflix", "NETFLIX.COM", "Subscriptions", 15.49, AMEX_CARD),
+)
+_UNKNOWN = ("KIOSK 0417", "QZR SERVICES", "MARKET STALL 9", "TKT ONLINE")
+
+
+def household(start: date, months: int, seed: int = 1) -> list[Entry]:
+    """Invent the everyday finances of one household, starting with a given month."""
+    # Only random() is guaranteed to repeat across Python versions.
+    rng = random.Random(seed)
+
+    def spread(typical: float) -> float:
+        return round(typical * (0.5 + rng.random()), 2)
+
+    entries: list[Entry] = []
+    for offset in range(months):
+        year, month = divmod(start.year * 12 + start.month - 1 + offset, 12)
+        first = date(year, month + 1, 1)
+        tag = first.strftime("%Y-%m")
+
+        def on(day: int) -> date:
+            return first + timedelta(days=day - 1)
+
+        for day in (1, 15):
+            entries.append(Entry(
+                CHECKING, on(day), 2900.0, "NORTHWIND PAYROLL DIRECT DEP", "Northwind", "Income",
+                "Salary", "northwind", "northwind", type="deposit",
+            ))
+        for day, merchant, description, category, amount, account in _MONTHLY_BILLS:
+            rule = merchant.lower().replace(" ", "_")
+            entries.append(Entry(
+                account, on(day), -amount, description, merchant, category,
+                merchant_rule=rule, category_rule=rule,
+            ))
+        card_totals = {AMEX_CARD: 15.49, CHASE_CARD: 0.0}
+        for merchant, description, category, subcategory, typical, count, account in _SPENDING:
+            rule = merchant.lower().replace(" ", "_").replace("'", "")
+            for _ in range(count):
+                amount = spread(typical)
+                card_totals[account] += amount
+                entries.append(Entry(
+                    account, on(1 + int(rng.random() * 28)), -amount,
+                    f"{description} {int(rng.random() * 900) + 100}", merchant, category, subcategory,
+                    rule, rule,
+                ))
+        unknown = _UNKNOWN[int(rng.random() * len(_UNKNOWN))]
+        entries.append(Entry(
+            CHASE_CARD, on(19), -spread(24), unknown, unknown.title(), confidence=0.0,
+        ))
+        for account, name in ((AMEX_CARD, "AMEX"), (CHASE_CARD, "CHASE CREDIT CRD")):
+            total = round(card_totals[account], 2)
+            for side, amount in ((CHECKING, -total), (account, total)):
+                entries.append(Entry(
+                    side, on(24 if side is CHECKING else 25), amount, f"{name} AUTOPAY PAYMENT",
+                    "Card Payment", "Credit Card Payment", None, "card_payment", "card_payment",
+                    type="payment", pair=f"card-{account.institution}-{tag}", payment=True,
+                ))
+        for side, amount in ((CHECKING, -400.0), (CASH, 400.0)):
+            entries.append(Entry(
+                side, on(16), amount, "TRANSFER TO WEALTHFRONT CASH", "Wealthfront", "Transfers",
+                "Bank Transfer", "wealthfront", "wealthfront", type="transfer",
+                pair=f"savings-{tag}", transfer=True,
+            ))
+        entries.append(Entry(
+            CASH, on(28), round(6 + offset * 0.35, 2), "INTEREST PAYMENT", "Wealthfront", "Interest",
+            None, "wealthfront", "type:interest", 0.7, "interest",
+        ))
+        if offset % 2:
+            entries.append(Entry(
+                CHECKING, on(8), spread(60), "ZELLE FROM ROOMMATE", "Roommate", "Reimbursement",
+                None, "roommate", "roommate", type="ach",
+            ))
+    return entries

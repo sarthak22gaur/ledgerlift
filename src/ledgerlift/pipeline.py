@@ -408,6 +408,7 @@ def enrich_all(
     from ledgerlift.enrich.engine import RuleEngine
 
     paths.ensure_dirs()
+    rules_state = _store.read_rules_state(conn)
     engine = RuleEngine.from_db(conn, enable_fuzzy=enable_fuzzy)
 
     parsed_files = _store.list_source_files(conn, parse_status="parsed")
@@ -480,8 +481,7 @@ def enrich_all(
         counts["resolved_categories"] += resolved_categories
         counts["unresolved_categories"] += unresolved_categories
 
-    _store.set_meta(conn, "enrichment_dirty", "0")
-    _store.set_meta(conn, "last_enriched_at", _now_iso())
+    _store.record_enrichment(conn, rules_state, _now_iso())
 
     _store._auto_export_vault(conn, paths)
 
