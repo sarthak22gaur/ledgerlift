@@ -45,7 +45,8 @@ def load_statement(conn: sqlite3.Connection, row: sqlite3.Row) -> ParsedStatemen
             RawTransaction(
                 date_str=raw["transaction_date"] or "",
                 description=raw["description"] or "",
-                amount_str=str(raw["amount"]) if raw["amount"] is not None else "0",
+                # With cents, as banks write it, because the IDs of transactions depend on it.
+                amount_str=f"{raw['amount']:.2f}" if raw["amount"] is not None else "0",
                 direction=_direction(raw["direction"]),
                 reference_number=raw["reference_number"],
                 section=raw["category_raw"],

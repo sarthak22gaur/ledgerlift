@@ -263,6 +263,8 @@ def add_accounts(conn: sqlite3.Connection, path: Path) -> tuple[int, int]:
             names = {name.lower() for name in accounts.list_people(conn).values()}
             accounts.save_people(conn, [person for person in people if str(person["name"]).strip().lower() not in names])
             known = {account.slug: account for account in accounts.list_accounts(conn)}
+            if not known:  # a new ledger, whose one person is only a stand-in
+                accounts.forget_other_people(conn, people)
             new = [entry for entry in entries if entry["account"] not in known]
             accounts.save_entries(conn, new)
             changed = len(new)

@@ -58,6 +58,7 @@ export type OverrideEntry = {
 /** Without `id`, a new one of that type is added. */
 export type AccountEntry = {
   id?: number;
+  owner_id?: number | null; // of a new account, if there are several people. Null: shared
   statement_type?: string;
   display_name?: string;
   numbers: string[];
@@ -65,7 +66,10 @@ export type AccountEntry = {
   closed_date?: string;
 };
 
-export type Account = AccountEntry & NamedAccount & { statements: number };
+export type Account = Omit<AccountEntry, "owner_id"> & NamedAccount & {
+  statements: number;
+  savings_of?: number; // the account whose statements have this one too
+};
 
 /** One ID per transaction, so that a later choice of its category replaces the earlier one on every screen. */
 export function categoryChoiceId(transactionId: string): string {

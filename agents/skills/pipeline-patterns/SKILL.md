@@ -24,9 +24,10 @@ Preserve explicit overrides. One for a single transaction goes before text patte
 ## Accounts
 
 - Use `account_id` everywhere. An account's `institution` and `short_name` never change, because transaction IDs are made from them (`normalize.py`). Show people `Account.label`. A second account of the same kind gets a short name such as `credit-1234`.
-- `create_account` needs the owner. The rows of a SoFi savings account come with the bank account's statements, and `savings_part` finds it through `savings_of`.
+- `create_account` needs the owner. Ask `owner_of_new` (`services/people.py`) for it, which refuses to guess when there are several people. The rows of a SoFi savings account come with the bank account's statements, and `savings_part` finds it through `savings_of`.
 - `statement_type` selects the parser and the balance check. Don't derive either from `short_name`.
-- `accounts.account_of_folder` is the only place that turns a folder under `raw/` into an account. For a file the ledger knows, the DB decides the account and statement ID. Its folder under `raw/` can be out of date after a move.
+- `accounts.account_of_folder` is the only place that turns a folder under `raw/` into an account. With several people it returns None for a folder without one, and the file is left out. For a file the ledger knows, the DB decides the account and statement ID. Its folder under `raw/` can be out of date after a move.
+- `detection.find_accounts` returns an account only if it is certain: by its number, or among the accounts of the only person or of the owner the user named. Otherwise the user is asked, and nothing is compared before that.
 
 ## Files that share transactions (`overlaps.py`, `linking.py`)
 

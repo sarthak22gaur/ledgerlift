@@ -222,6 +222,53 @@ def test_moving_one_of_two_files_leaves_both_accounts_correct(app: App, tmp_path
     assert _category_of(app, before[-200]) == "Gifts"
 
 
+def _move(app: App, name: str, target: int) -> None:
+    response = app.client.patch(
+        f"/api/statements/{_file(app, name)['file_hash']}", content=json.dumps({"account": {"id": target}})
+    )
+    assert response.json() == {"questions": [], "covered": False}
+    app.wait()
+
+
+def _two_cards(app: App, tmp_path: Path) -> tuple[Path, Path, int, int]:
+    """The same purchase in one file of each card."""
+    first, second = (amex(tmp_path, name, [(day(3), "GROCER", 50, "7"), (day(number), name, number, name)])
+                     for name, number in (("a.csv", 5), ("b.csv", 9)))
+    _import(app, first)
+    item = app.add(second)["b.csv"]
+    app.change(item, account={"statement_type": "amex_credit", "name": "Second"})
+    app.start()
+    return first, second, _file(app, "a.csv")["account"]["id"], _file(app, "b.csv")["account"]["id"]
+
+
+def test_moving_a_file_away_and_back_keeps_every_id(app: App, tmp_path: Path) -> None:
+    _, _, one, two = _two_cards(app, tmp_path)
+    before = app.ledger()
+    assert len(before) == 4
+    _move(app, "a.csv", two)
+    assert len(app.ledger()) == 3
+    _move(app, "a.csv", one)
+    assert app.ledger() == before
+
+
+def test_a_correction_stays_with_its_card_after_files_return(app: App, tmp_path: Path) -> None:
+    first, second, one, two = _two_cards(app, tmp_path)
+
+    def grocer(account: int) -> str:
+        return next(row["transaction_id"] for row in app.client.get(f"/api/transactions?accounts={account}").json()["data"]
+                    if "GROCER" in row["description_raw"])
+
+    _move(app, "a.csv", two)
+    _override(app, grocer(two))
+    _move(app, "a.csv", one)
+    _remove(app, "a.csv")
+    _remove(app, "b.csv")
+    for file, account in ((first, one), (second, two)):
+        app.change(app.add(file)[file.name], account={"id": account})
+        app.start()
+    assert _category_of(app, grocer(two)) == "Gifts" and _category_of(app, grocer(one)) != "Gifts"
+
+
 def test_statements_that_share_a_boundary_day_are_never_merged(app: App, tmp_path: Path) -> None:
     """Two equal purchases on the day where periods meet can both be real."""
     coffee = (day(31), "COFFEE BAR", 4)

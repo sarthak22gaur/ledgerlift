@@ -39,6 +39,7 @@ export type ImportItem = {
   transactions?: number;
   account?: NamedAccount & { is_new?: boolean };
   numbers?: string[]; // the last digits of the account's number
+  by_number?: string; // the one that says whose file it is, although the user chose someone else
   new_numbers?: string[]; // those that the account didn't have so far
   accounts?: NamedAccount[]; // it could belong to
   new_accounts?: { statement_type: string; label: string; name: string }[];
@@ -69,6 +70,14 @@ export type Coverage = {
 
 export function count(n: number, noun: string): string {
   return `${n.toLocaleString("en-US")} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** The other files that are waiting for an account and can only get the same one as this file. */
+export function sameQuestion(item: ImportItem, items: ImportItem[]): ImportItem[] {
+  const about = ({ numbers, new_accounts }: ImportItem) => (
+    JSON.stringify([numbers ?? [], (new_accounts ?? []).map((account) => account.statement_type)])
+  );
+  return items.filter((other) => other.id !== item.id && other.state === "needs_account" && about(other) === about(item));
 }
 
 export function balanceText(balance: BalanceCheck): string {

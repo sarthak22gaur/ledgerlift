@@ -10,7 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from ledgerlift.accounts import Account
+from ledgerlift.accounts import Account, owner_name
 from ledgerlift.models import CanonicalTransaction
 
 logger = logging.getLogger(__name__)
@@ -63,7 +63,7 @@ def _columns(txn: CanonicalTransaction, accounts: dict[int, Account], people: di
     account = accounts[txn.account_id]
     return {
         **txn.model_dump(exclude={"account_id"}),
-        "person": "Shared" if account.owner_id is None else people[account.owner_id],
+        "person": owner_name(people, account.owner_id),
         "institution": account.institution,
         "account": account.slug,
         "account_label": account.label,

@@ -43,6 +43,13 @@ _KINDS = {
 
 
 @dataclass(frozen=True)
+class Owner:
+    """Whose an account is. Where nobody said so yet, there is no Owner at all."""
+
+    id: int | None  # None: shared by the household
+
+
+@dataclass(frozen=True)
 class Account:
     id: int
     owner_id: int | None  # None: shared by the household
@@ -136,6 +143,16 @@ def first_person(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT MIN(id) FROM people").fetchone()[0]
 
 
+def only_person(conn: sqlite3.Connection) -> int | None:
+    """The person whose accounts all are, or None if there are several people."""
+    people = list_people(conn)
+    return next(iter(people)) if len(people) == 1 else None
+
+
+def owner_name(people: dict[int, str], owner_id: int | None) -> str:
+    return "Shared" if owner_id is None else people[owner_id]
+
+
 # The functions below leave the commit to their caller.
 
 
@@ -159,10 +176,51 @@ def _add_account(
     return find_account(conn, account_id)
 
 
-def account_of_folder(conn: sqlite3.Connection, institution: str, short_name: str) -> Account:
-    """The account whose statements are in raw/<institution>/<short name>. Without one, it is added."""
-    return find_by_name(conn, institution, short_name) or _add_account(
-        conn, first_person(conn), institution, short_name
+def account_of_folder(conn: sqlite3.Connection, institution: str, short_name: str) -> Account | None:
+    """The account whose statements are in raw/<institution>/<short name>.
+
+    Without one, it is added. With several people that isn't possible, because a folder doesn't
+    say whose it is.
+    """
+    found = find_by_name(conn, institution, short_name)
+    if found is None and (person := only_person(conn)) is not None:
+        return _add_account(conn, person, institution, short_name)
+    return found
+
+
+def kind_of_name(institution: str, short_name: str) -> str | None:
+    """The type of statement that a short name such as credit, credit-1234 or credit-2 stands for."""
+    return next(
+        (
+            kind.id for kind in STATEMENT_TYPES.values()
+            if kind.institution == institution and re.fullmatch(rf"{kind.short_name}(-.+)?", short_name)
+        ),
+        None,
+    )
+
+
+def add_named_account(
+    conn: sqlite3.Connection, owner_id: int | None, slug: str, statement_type: str | None = None,
+    display_name: str | None = None,
+) -> Account:
+    """Add an account whose short name was chosen by the user, such as the name of its folder."""
+    institution, short_name = split_slug(slug)
+    if not re.fullmatch(r"\w[\w-]*", short_name):
+        raise AccountError(f"“{short_name}” can't be the name of a folder. Use letters, digits, - and _.")
+    if find_by_name(conn, institution, short_name):
+        raise AccountError(f"There is an account {slug} already.")
+    kind = statement_type or kind_of_name(institution, short_name)
+    if kind is None or STATEMENT_TYPES[kind].institution != institution:
+        raise AccountError(f"LedgerLift can't tell what kind of statements {slug} has. Say so with --kind.")
+    return _add_account(conn, owner_id, institution, short_name, kind, display_name)
+
+
+def set_owner(conn: sqlite3.Connection, account_id: int, owner_id: int | None) -> None:
+    """Give an account to somebody else. Accounts in the same statements go together."""
+    conn.execute(
+        "UPDATE accounts SET owner_id = ? WHERE ? IN (id, savings_of) "
+        "OR id = (SELECT savings_of FROM accounts WHERE id = ?)",
+        (owner_id, account_id, account_id),
     )
 
 
@@ -385,10 +443,12 @@ def _owner(conn: sqlite3.Connection, entry: dict[str, Any]) -> int | None:
 
 
 def save_people(conn: sqlite3.Connection, people: Iterable[dict[str, Any]]) -> None:
+    known = {name.lower(): person_id for person_id, name in list_people(conn).items()}
     for person in people:
         name = _text(person, "name")
-        conn.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
-        [person_id] = conn.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()
+        person_id = known.get(name.lower())
+        if person_id is None:
+            person_id = conn.execute("INSERT INTO people (name) VALUES (?)", (name,)).lastrowid
         conn.execute("DELETE FROM person_statement_names WHERE person_id = ?", (person_id,))
         conn.executemany(
             "INSERT OR IGNORE INTO person_statement_names (person_id, name) VALUES (?, ?)",
@@ -417,10 +477,13 @@ def save_entries(conn: sqlite3.Connection, entries: Iterable[dict[str, Any]]) ->
         add_entry_numbers(conn, account.id, entry)
     for entry in entries:
         if (parent := _text(entry, "savings_of")) is not None:
-            # Both are in the same statements, so they have the same owner.
+            # Both are in the same statements, so they get the same owner below.
             main, part = find_by_slug(conn, parent), saved[_text(entry, "account")]
             conn.execute("UPDATE accounts SET savings_of = NULL WHERE savings_of = ? AND id != ?", (main.id, part))
-            conn.execute("UPDATE accounts SET savings_of = ?, owner_id = ? WHERE id = ?", (main.id, main.owner_id, part))
+            conn.execute("UPDATE accounts SET savings_of = ? WHERE id = ?", (main.id, part))
+    conn.execute(
+        "UPDATE accounts SET owner_id = main.owner_id FROM accounts main WHERE main.id = accounts.savings_of"
+    )
 
 
 def add_entry_numbers(conn: sqlite3.Connection, account_id: int, entry: dict[str, Any]) -> int:
@@ -436,9 +499,10 @@ def add_entry_numbers(conn: sqlite3.Connection, account_id: int, entry: dict[str
 
 def forget_other_people(conn: sqlite3.Connection, people: list[dict[str, Any]]) -> None:
     """After replacing all accounts, delete the people who aren't listed and have none."""
-    if people:
-        conn.execute(
-            "DELETE FROM people WHERE lower(name) NOT IN (SELECT lower(value) FROM json_each(?)) "
-            "AND NOT EXISTS (SELECT 1 FROM accounts WHERE owner_id = people.id)",
-            (json.dumps([_text(person, "name") for person in people]),),
-        )
+    listed = {_text(person, "name").lower() for person in people}
+    for person_id, name in list_people(conn).items() if listed else ():
+        if name.lower() not in listed:
+            conn.execute(
+                "DELETE FROM people WHERE id = ? AND NOT EXISTS (SELECT 1 FROM accounts WHERE owner_id = people.id)",
+                (person_id,),
+            )

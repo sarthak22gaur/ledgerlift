@@ -47,6 +47,7 @@ _COUNT_QUERIES = {
     "merchant overrides": "SELECT COUNT(*) FROM merchant_overrides",
     "category overrides": "SELECT COUNT(*) FROM category_overrides",
     "accounts": "SELECT COUNT(*) FROM accounts",
+    "people": "SELECT COUNT(*) FROM people",
 }
 
 

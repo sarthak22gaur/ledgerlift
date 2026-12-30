@@ -236,7 +236,7 @@ def _migrate_accounts_yaml(conn: sqlite3.Connection, rules_dir: Path) -> None:
         )
         return
 
-    if not data or not data.get("accounts"):
+    if not data or not (data.get("accounts") or data.get("people")):
         return
 
     with conn:

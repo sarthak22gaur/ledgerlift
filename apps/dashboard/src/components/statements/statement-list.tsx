@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { postJson, refetchAll, useIsSample, useRefreshStatus } from "@/lib/api";
 import { formatDate, formatDateRange } from "@/lib/date";
 import type { Account } from "@/lib/schemas";
+import { groupByOwner, usePeople } from "@/lib/people";
 import { count, type Coverage, type Statement } from "@/lib/statements";
 
 const fileName = (statement: Statement) => statement.relative_path.split("/").pop()!;
@@ -53,6 +54,7 @@ export function StatementList({ statements, accounts, coverage = [], onlyProblem
   const [year, setYear] = useState("");
   const [problems, setProblems] = useState(onlyProblems);
   const sample = useIsSample();
+  const people = usePeople();
   const job = status.data?.job;
   const busy = working || !!job;
 
@@ -91,6 +93,49 @@ export function StatementList({ statements, accounts, coverage = [], onlyProblem
   });
   const reading = job?.kind === "reprocess" && job.name ? `Reading ${job.done + 1} of ${job.total}: ${job.name}…` : null;
 
+  const accountFiles = ([id, files]: [number, Statement[]]) => (
+    <details key={id} open className="rounded-lg border">
+      <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
+        {files[0].account.name} <span className="font-normal text-muted-foreground">· {count(files.length, "file")}</span>
+      </summary>
+      {coverage.filter((item) => item.account.id === id).map((item) => <div key={id} className="border-t"><MonthGrid coverage={item} /></div>)}
+      <ul className="divide-y border-t">
+        {files.map((statement) => {
+          const title = period(statement) ?? fileName(statement);
+          return (
+            <li key={statement.file_hash} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+              <div className="grid min-w-0 flex-1 gap-x-4 gap-y-0.5 sm:grid-cols-[2fr_1fr_2fr] sm:items-center">
+                <div className="min-w-0">
+                  <p className="break-words">{title}</p>
+                  {period(statement) && <p className="truncate text-xs text-muted-foreground" title={fileName(statement)}>{fileName(statement)}</p>}
+                </div>
+                <p className="tabular-nums text-muted-foreground">{count(statement.transaction_count, "transaction")}</p>
+                <div className="text-muted-foreground">
+                  {statement.balance_check && <Balance balance={statement.balance_check} />}
+                  {statement.parse_error && (
+                    <p className="break-words text-xs text-destructive">
+                      {statement.statement_id && "The new read failed. Your earlier data is unchanged. "}{statement.parse_error}
+                    </p>
+                  )}
+                </div>
+              </div>
+              {!sample && <DropdownMenu>
+                <DropdownMenuTrigger render={<Button variant="ghost" size="icon" disabled={busy} aria-label={`Actions for ${statement.account.name}, ${title}`} />}>
+                  <EllipsisVertical />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-auto">
+                  <DropdownMenuItem onClick={() => setDialog({ kind: "account", statement })}>Change account</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void readAgain(statement)}>Read this file again</DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" onClick={() => setDialog({ kind: "remove", statement })}>Remove</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+
   return (
     <section aria-labelledby="statements-heading" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -119,48 +164,12 @@ export function StatementList({ statements, accounts, coverage = [], onlyProblem
           <Button variant="outline" className="mt-3" onClick={() => { setAccount(""); setYear(""); setProblems(false); }}>Show all</Button>
         </div>
       )}
-      {[...groups].map(([id, files]) => (
-        <details key={id} open className="rounded-lg border">
-          <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
-            {files[0].account.name} <span className="font-normal text-muted-foreground">· {count(files.length, "file")}</span>
-          </summary>
-          {coverage.filter((item) => item.account.id === id).map((item) => <div key={id} className="border-t"><MonthGrid coverage={item} /></div>)}
-          <ul className="divide-y border-t">
-            {files.map((statement) => {
-              const title = period(statement) ?? fileName(statement);
-              return (
-                <li key={statement.file_hash} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-                  <div className="grid min-w-0 flex-1 gap-x-4 gap-y-0.5 sm:grid-cols-[2fr_1fr_2fr] sm:items-center">
-                    <div className="min-w-0">
-                      <p className="break-words">{title}</p>
-                      {period(statement) && <p className="truncate text-xs text-muted-foreground" title={fileName(statement)}>{fileName(statement)}</p>}
-                    </div>
-                    <p className="tabular-nums text-muted-foreground">{count(statement.transaction_count, "transaction")}</p>
-                    <div className="text-muted-foreground">
-                      {statement.balance_check && <Balance balance={statement.balance_check} />}
-                      {statement.parse_error && (
-                        <p className="break-words text-xs text-destructive">
-                          {statement.statement_id && "The new read failed. Your earlier data is unchanged. "}{statement.parse_error}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  {!sample && <DropdownMenu>
-                    <DropdownMenuTrigger render={<Button variant="ghost" size="icon" disabled={busy} aria-label={`Actions for ${statement.account.name}, ${title}`} />}>
-                      <EllipsisVertical />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-auto">
-                      <DropdownMenuItem onClick={() => setDialog({ kind: "account", statement })}>Change account</DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => void readAgain(statement)}>Read this file again</DropdownMenuItem>
-                      <DropdownMenuItem variant="destructive" onClick={() => setDialog({ kind: "remove", statement })}>Remove</DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>}
-                </li>
-              );
-            })}
-          </ul>
-        </details>
-      ))}
+      {people.length > 1 ? groupByOwner(people, [...groups], ([, files]) => files[0].account.ownerId).map((group) => (
+        <section key={group.owner} aria-label={group.name} className="space-y-3">
+          <h3 className="pt-2 text-sm font-semibold">{group.name}</h3>
+          {group.items.map(accountFiles)}
+        </section>
+      )) : [...groups].map(accountFiles)}
       {dialog?.kind === "account" && (
         <ChangeAccountDialog
           statement={dialog.statement} accounts={accounts}

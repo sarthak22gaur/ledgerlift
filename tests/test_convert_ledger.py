@@ -250,6 +250,9 @@ SOME_FILE = "(SELECT file_hash FROM source_files WHERE relative_path LIKE '%/c.c
          "1 statement file(s) have rows without a link"),
         (lambda old: old.change("UPDATE transactions SET account_name = 'lost' WHERE institution = 'deserve'"), "row(s) of transactions"),
         (lambda old: old.change(f"UPDATE source_files SET account_name = 'lost' WHERE file_hash = {SOME_FILE}"), "row(s) of source_files"),
+        (lambda old: old.change("INSERT INTO source_files (file_hash, relative_path, institution, account_name, parse_status) "
+                                "VALUES ('x', 'chase/lost/x.pdf', 'chase', 'lost', 'failed')"),
+         "1 of these files could never be read, which can be why the account is missing. Remove them"),
         (lambda old: old.change(f"UPDATE statements SET account_name = 'lost' WHERE source_file_hash = {SOME_FILE}"), "another account"),
         (lambda old: old.change("UPDATE category_rules SET when_account_name = 'lost' WHERE id = 'cards'"), "1 category rule(s)"),
         (lambda old: old.change("UPDATE category_rules SET when_institution = 'amex' WHERE id = 'rent'"), "1 category rule(s)"),

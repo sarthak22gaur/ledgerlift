@@ -23,7 +23,7 @@ if _checkout is not None:
     load_dotenv(_checkout / ".env")
 
 from ledgerlift import __version__
-from ledgerlift.accounts import AccountError, accounts_by_id, split_slug
+from ledgerlift.accounts import AccountError, Owner, accounts_by_id, split_slug
 from ledgerlift.config import LOG_DATE_FORMAT, LOG_FORMAT, LOG_NAME
 from ledgerlift.migrations import SchemaError, check_version, needs_upgrade
 from ledgerlift.store import get_connection, init_db
@@ -71,6 +71,38 @@ class _AccountName(click.ParamType):
 _ACCOUNT_OPTION = click.option(
     "--account", "-a", type=_AccountName(), default=None, help="Filter by account, such as chase/checking"
 )
+
+
+def _owner_options(command):
+    """Let a command take --person NAME or --shared. `_chosen_owner` understands them."""
+    for option in (
+        click.option("--shared", is_flag=True, help="They are shared by the household"),
+        click.option("--person", default=None, metavar="NAME", help="Whose they are"),
+    ):
+        command = option(command)
+    return command
+
+
+def _chosen_owner(conn: sqlite3.Connection, person: str | None, shared: bool) -> Owner | None:
+    from ledgerlift.services.people import find_person
+
+    if person is not None and shared:
+        raise click.UsageError("Use either --person or --shared.")
+    if person is None:
+        return Owner(None) if shared else None
+    with _account_errors():
+        return Owner(find_person(conn, person))
+
+
+@contextmanager
+def _account_errors() -> Iterator[None]:
+    """Show why something can't be done with people and accounts, without a traceback."""
+    from ledgerlift.services import NotPossible
+
+    try:
+        yield
+    except (NotPossible, AccountError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @click.group(invoke_without_command=True)
@@ -303,6 +335,148 @@ def accounts_import(paths: Paths, path: Path | None) -> None:
     click.echo(f"Imported {imported} account(s), skipped {total - imported} (already present).")
 
 
+@accounts.command("add")
+@click.argument("account", metavar="BANK/ACCOUNT")
+@_owner_options
+@click.option("--name", default=None, help="What to call it in the app")
+@click.option("--kind", default=None, help="The kind of its statements, if the account's name doesn't say it")
+@click.pass_obj
+def accounts_add(
+    paths: Paths, account: str, person: str | None, shared: bool, name: str | None, kind: str | None
+) -> None:
+    """Add an account, such as chase/credit-2. Its statements can then be put into raw/chase/credit-2."""
+    from ledgerlift.accounts import add_named_account
+    from ledgerlift.parsers import STATEMENT_TYPES
+    from ledgerlift.services.people import owner_of_new
+    from ledgerlift.store import mark_rules_changed
+
+    if kind is not None and kind not in STATEMENT_TYPES:
+        raise click.UsageError(f"LedgerLift doesn't know this kind. It knows {', '.join(STATEMENT_TYPES)}.")
+    conn = _open_ledger(paths, write=True)
+    owner = _chosen_owner(conn, person, shared)
+    with _account_errors(), conn:
+        if owner is None and len(_people(conn)) > 1:
+            raise click.UsageError("Say whose account this is with --person NAME or --shared.")
+        added = add_named_account(conn, owner_of_new(conn, owner), account, kind, name)
+        mark_rules_changed(conn)
+    click.echo(f"Added {added.slug} for {_people(conn).get(added.owner_id, 'everyone')}.")
+
+
+@accounts.command("set-owner")
+@click.argument("account", metavar="BANK/ACCOUNT")
+@_owner_options
+@click.pass_obj
+def accounts_set_owner(paths: Paths, account: str, person: str | None, shared: bool) -> None:
+    """Give an account with all of its history to a person, or share it."""
+    from ledgerlift.accounts import find_by_slug
+    from ledgerlift.pipeline import refresh_people
+    from ledgerlift.services.people import AccountOwner, set_owners
+
+    conn = _open_ledger(paths, write=True)
+    owner = _chosen_owner(conn, person, shared)
+    if owner is None:
+        raise click.UsageError("Say whose account this is with --person NAME or --shared.")
+    with _account_errors():
+        set_owners(conn, [AccountOwner(id=find_by_slug(conn, account).id, owner_id=owner.id)])
+    refresh_people(conn, paths)
+    click.echo(f"{account} belongs to {_people(conn).get(owner.id, 'everyone')} now.")
+
+
+def _people(conn: sqlite3.Connection) -> dict[int, str]:
+    from ledgerlift.accounts import list_people
+
+    return list_people(conn)
+
+
+@cli.group()
+def people() -> None:
+    """Manage the people whose accounts are in the ledger."""
+
+
+@people.command("list")
+@click.pass_obj
+def people_list(paths: Paths) -> None:
+    """Show everyone, with how many accounts they have."""
+    from ledgerlift.services.people import list_people
+
+    for person in list_people(_open_ledger(paths)):
+        names = f"  (on statements: {', '.join(person['statement_names'])})" if person["statement_names"] else ""
+        click.echo(f"{person['name']}: {person['accounts']} account(s){names}")
+
+
+def _person_entry(model, **values):
+    """Check what was typed the same way as the app does."""
+    from pydantic import ValidationError
+
+    try:
+        return model(**values)
+    except ValidationError as exc:
+        raise click.ClickException(exc.errors()[0]["msg"].removeprefix("Value error, ")) from exc
+
+
+@people.command("add")
+@click.argument("name")
+@click.pass_obj
+def people_add(paths: Paths, name: str) -> None:
+    """Add someone. Their accounts are given to them with `accounts set-owner`."""
+    from ledgerlift.pipeline import refresh_people
+    from ledgerlift.services.people import NewPerson, add_person
+
+    conn = _open_ledger(paths, write=True)
+    before = _people(conn)
+    with _account_errors():
+        added = add_person(conn, _person_entry(NewPerson, name=name))
+    refresh_people(conn, paths)
+    click.echo(f"Added {_people(conn)[added]}.")
+    if len(before) == 1:
+        [first] = before.values()
+        click.echo(
+            f"All accounts still belong to {first}. Change that with `ledgerlift accounts set-owner`, "
+            "and names with `ledgerlift people rename`."
+        )
+
+
+@people.command("rename")
+@click.argument("name")
+@click.argument("new_name")
+@click.pass_obj
+def people_rename(paths: Paths, name: str, new_name: str) -> None:
+    """Change what someone is called."""
+    from ledgerlift.pipeline import refresh_people
+    from ledgerlift.services.people import PersonChange, change_person, find_person
+
+    conn = _open_ledger(paths, write=True)
+    with _account_errors():
+        person_id = find_person(conn, name)
+        change_person(conn, person_id, _person_entry(PersonChange, name=new_name))
+    refresh_people(conn, paths)
+    click.echo(f"{name} is called {_people(conn)[person_id]} now.")
+
+
+@people.command("remove")
+@click.argument("name")
+@click.option("--to", default=None, metavar="NAME", help="Who gets their accounts")
+@click.option("--shared", is_flag=True, help="Share their accounts")
+@click.pass_obj
+def people_remove(paths: Paths, name: str, to: str | None, shared: bool) -> None:
+    """Take someone out. Their accounts and statements stay, and go to somebody else.
+
+    With one person left, everything belongs to them.
+    """
+    from ledgerlift.pipeline import refresh_people
+    from ledgerlift.services.people import find_person, remove_person
+
+    conn = _open_ledger(paths, write=True)
+    if to is not None and shared:
+        raise click.UsageError("Use either --to or --shared.")
+    new_owner = _chosen_owner(conn, to, shared)
+    with _account_errors():
+        remove_person(conn, find_person(conn, name), new_owner)
+    refresh_people(conn, paths)
+    left = _people(conn)
+    click.echo(f"Removed {name}." + (f" Everything belongs to {next(iter(left.values()))} now." if len(left) == 1 else ""))
+
+
 @cli.command()
 @click.option("--institution", "-i", default=None, help="Filter by institution")
 @_ACCOUNT_OPTION
@@ -319,7 +493,19 @@ def scan(paths: Paths, institution: str | None, account: tuple[str, str] | None,
     click.echo(f"  Total files found: {counts['total']}")
     click.echo(f"  New files:         {counts['new']}")
     click.echo(f"  Already known:     {counts['existing']}")
+    _report_left_out(conn, paths)
 
+
+def _report_left_out(conn: sqlite3.Connection, paths: Paths) -> None:
+    """Say what to do about folders that belong to nobody yet."""
+    from ledgerlift.pipeline import folders_without_account
+
+    for folder, count in folders_without_account(conn, paths).items():
+        click.echo(
+            f"  Left out: {count} file(s) in raw/{folder}, because it isn't clear whose they are. First run "
+            f"`ledgerlift accounts add {folder} --person NAME`, or use --shared.",
+            err=True,
+        )
 
 
 def _report_failures(conn: sqlite3.Connection, counts: dict[str, int]) -> None:
@@ -364,7 +550,8 @@ def parse(
     click.echo(f"  Skipped:      {counts['skipped']}")
     click.echo(f"  Failed:       {counts['failed']}")
     _report_failures(conn, counts)
-    _stop_if_unfinished(counts["failed"])
+    _report_left_out(conn, paths)
+    _stop_if_unfinished(counts["failed"] + counts["left_out"])
 
 
 @cli.command(name="export")
@@ -507,9 +694,13 @@ def reconcile(paths: Paths) -> None:
 @cli.command()
 @click.option("--dry-run", "-n", is_flag=True, help="Show what would be copied without copying")
 @click.option("--no-interactive", is_flag=True, help="Skip unrecognized files instead of prompting")
+@_owner_options
 @click.pass_obj
-def intake(paths: Paths, dry_run: bool, no_interactive: bool) -> None:
-    """Copy statements from the drop folder into the correct raw directory structure."""
+def intake(paths: Paths, dry_run: bool, no_interactive: bool, person: str | None, shared: bool) -> None:
+    """Copy statements from the drop folder into the correct raw directory structure.
+
+    With --person or --shared, that is whose the files are, unless their account number says otherwise.
+    """
     from ledgerlift.intake import run_intake
 
     conn = _open_ledger(paths, write=not dry_run)
@@ -519,7 +710,8 @@ def intake(paths: Paths, dry_run: bool, no_interactive: bool) -> None:
         click.echo("Create it and drop your files there.")
         return
 
-    results = run_intake(conn, paths, dry_run=dry_run, interactive=not no_interactive)
+    owner = _chosen_owner(conn, person, shared)
+    results = run_intake(conn, paths, dry_run=dry_run, interactive=not no_interactive, owner=owner)
 
     if not results:
         click.echo(f"No files found in {paths.statements}")
@@ -724,7 +916,7 @@ def adopt(paths: Paths, source: Path, yes: bool) -> None:
 
 
 def _process(conn: sqlite3.Connection, paths: Paths, force: bool = False) -> int:
-    """Scan, parse, enrich, match transfers and export. Returns how many files failed.
+    """Scan, parse, enrich, match transfers and export. Returns how many files weren't added.
 
     A file that fails keeps what it had before, and the others are still brought up to date.
     """
@@ -749,6 +941,7 @@ def _process(conn: sqlite3.Connection, paths: Paths, force: bool = False) -> int
         f"failed {parse_counts['failed']}"
     )
     _report_failures(conn, parse_counts)
+    _report_left_out(conn, paths)
 
     click.echo(f"Enriching...{note}")
     enrich_counts = enrich_all(conn, paths, force=force)
@@ -764,7 +957,7 @@ def _process(conn: sqlite3.Connection, paths: Paths, force: bool = False) -> int
     click.echo("Exporting...")
     export_counts = do_export(conn, paths)
     click.echo(f"  Exported {export_counts['exported']} transactions")
-    return parse_counts["failed"]
+    return parse_counts["failed"] + parse_counts["left_out"]
 
 
 @cli.command()
@@ -783,13 +976,18 @@ def run(paths: Paths) -> None:
     is_flag=True,
     help="Force reparse and re-enrichment of every file.",
 )
+@_owner_options
 @click.pass_obj
-def e2e(paths: Paths, force: bool) -> None:
-    """Run the full end-to-end pipeline: intake -> scan -> parse -> enrich -> transfers -> export."""
+def e2e(paths: Paths, force: bool, person: str | None, shared: bool) -> None:
+    """Run the full end-to-end pipeline: intake -> scan -> parse -> enrich -> transfers -> export.
+
+    --person and --shared say whose the files in the drop folder are.
+    """
     from ledgerlift.intake import run_intake
     from ledgerlift.pipeline import discover_source_files
 
     conn = _open_ledger(paths, write=True)
+    owner = _chosen_owner(conn, person, shared)
 
     if force:
         click.echo("Force reprocess: validating each replacement before saving...")
@@ -797,7 +995,7 @@ def e2e(paths: Paths, force: bool) -> None:
     click.echo("Intake...")
     unfinished = 0
     if paths.statements.exists():
-        results = run_intake(conn, paths, interactive=False)
+        results = run_intake(conn, paths, interactive=False, owner=owner)
         for result in results:
             _show_note(result)
             if result.unfinished:

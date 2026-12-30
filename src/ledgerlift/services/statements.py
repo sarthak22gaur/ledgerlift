@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ledgerlift import linking, store
-from ledgerlift.accounts import accounts_by_id, create_account, find_account, first_person, move_numbers, statement_type_of
+from ledgerlift.accounts import Owner, accounts_by_id, create_account, find_account, move_numbers, statement_type_of
 from ledgerlift.detection import covered_by_saved, detect, is_covered
 from ledgerlift.hashing import hash_file
 from ledgerlift.linking import NeedsAnswers, Removal
@@ -21,6 +21,7 @@ from ledgerlift.paths import Paths, free_path
 from ledgerlift.pipeline import discover_source_files, save_file
 from ledgerlift.reconciliation import reconcile_statement
 from ledgerlift.services import AlreadyCovered, NotPossible
+from ledgerlift.services.people import owner_of_new
 from ledgerlift.services.reconciliation import load_statement
 from ledgerlift.store import list_source_files
 
@@ -96,8 +97,9 @@ def change_account(
     new_name: str | None = None,
     answers: Mapping[str, str] | None = None,
     anyway: bool = False,
+    owner: Owner | None = None,
 ) -> None:
-    """Move a statement to another account, or to a new one. Raises NeedsAnswers.
+    """Move a statement to another account, or to a new one of `owner`. Raises NeedsAnswers.
 
     Raises AlreadyCovered, unless `anyway` is set, if that account has a statement for these days.
 
@@ -111,7 +113,7 @@ def change_account(
         if kind is None:
             raise NotPossible("LedgerLift doesn't know what kind of statement this is.")
         if account_id is None:
-            target = create_account(conn, first_person(conn), kind, new_name, numbers)
+            target = create_account(conn, owner_of_new(conn, owner), kind, new_name, numbers)
         else:
             target = find_account(conn, account_id)
         if target is None or target.statement_type != kind:

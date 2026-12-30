@@ -76,6 +76,10 @@ You can read the scripts first: [install.sh](scripts/install.sh) and [install.ps
 
 Many merchants get a category by themselves. Where one is wrong, correct it, and all totals follow.
 
+### More than one person
+
+Open **Settings → People → Add someone**, then say whose each account is: yours, theirs or shared. When you add statements after that, LedgerLift knows whose they are by the account number. If a file has none, or a new one, it asks **Whose is this?** You can also choose the person before you drop the files. Change the owner of an account under **Statements → Accounts**.
+
 ## Every month
 
 1. Open LedgerLift. **Home** lists the statements that are missing.
@@ -157,7 +161,7 @@ LedgerLift is used most on macOS. Linux and Windows support is newer and less tr
 
 Known limits:
 
-- American Express files don't include the card number. If you have several Amex accounts, LedgerLift asks which one a file belongs to.
+- American Express files don't include the card number. If you have several Amex accounts, LedgerLift asks which one a file belongs to. In a ledger with several people it also asks whose a file is, unless you choose that when you add it.
 - If two exports cover the same day and have no reference numbers, two identical purchases on that day can look like one. LedgerLift lists what it matched before you import.
 
 Check numbers that matter, for example for taxes, against your statements. LedgerLift comes without any warranty.

@@ -15,6 +15,7 @@ const ROWS: [label: string, keys: string[]][] = [
   ["Statements", ["statements"]],
   ["Transactions", ["transactions"]],
   ["Accounts", ["accounts"]],
+  ["People", ["people"]],
   ["Your rules", ["merchant rules", "category rules"]],
   ["Your corrections", ["merchant overrides", "category overrides"]],
   ["Statement files", ["raw files"]],

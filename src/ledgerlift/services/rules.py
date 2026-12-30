@@ -26,6 +26,7 @@ from ledgerlift import accounts
 from ledgerlift.enrich.engine import category_choice_id
 from ledgerlift.parsers import STATEMENT_TYPES
 from ledgerlift.services import NotPossible
+from ledgerlift.services.people import owner_of_new
 from ledgerlift.store import RULE_ORDER, mark_rules_changed
 
 Row = dict[str, Any]
@@ -135,6 +136,7 @@ class AccountEntry(_Entry):
     """An account as it should be from now on. Without `id`, a new one is added."""
 
     id: int = None
+    owner_id: int | None = None  # of a new account. Null: shared. With one person, it isn't needed
     statement_type: str = None
     display_name: str = None
     numbers: list[AccountNumber] = []
@@ -147,6 +149,8 @@ class AccountEntry(_Entry):
             raise ValueError("LedgerLift doesn't know this kind of statement")
         if self.id is None and self.statement_type is None:
             raise ValueError("Choose the bank and kind of account")
+        if self.id is not None and "owner_id" in self.model_fields_set:
+            raise ValueError("The owner of an account is changed separately")
         return self
 
 
@@ -432,6 +436,7 @@ def list_accounts(conn: sqlite3.Connection) -> list[Row]:
                 "display_name": account.display_name,
                 "opened_date": account.opened_date,
                 "closed_date": account.closed_date,
+                "savings_of": account.savings_of,
             }),
             "numbers": list(account.numbers),
             "statements": files.get(account.id, 0),
@@ -444,8 +449,9 @@ def save_account(conn: sqlite3.Connection, entry: AccountEntry) -> list[Row]:
     numbers = tuple(dict.fromkeys(entry.numbers))
     with conn:
         if entry.id is None:
+            owner = accounts.Owner(entry.owner_id) if "owner_id" in entry.model_fields_set else None
             account = accounts.create_account(
-                conn, accounts.first_person(conn), entry.statement_type, entry.display_name, numbers
+                conn, owner_of_new(conn, owner), entry.statement_type, entry.display_name, numbers
             )
         else:
             account = accounts.find_account(conn, entry.id)

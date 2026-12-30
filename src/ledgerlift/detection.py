@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from ledgerlift.accounts import Account, list_accounts
+from ledgerlift.accounts import Account, Owner, list_accounts, only_person
 from ledgerlift.parsers import STATEMENT_TYPES
 from ledgerlift.parsers.base import ParseError
 from ledgerlift.pipeline import ReadStatement, read_statement
@@ -77,25 +77,49 @@ def _is_amex_export(path: Path) -> bool:
         return False
 
 
-def find_accounts(
-    conn: sqlite3.Connection, statement_types: list[str], numbers: tuple[str, ...]
-) -> tuple[Account | None, list[Account]]:
-    """Return the account a file belongs to, if that is clear, and all that are possible.
+@dataclass(frozen=True)
+class Found:
+    """Where a file belongs, as far as that is certain."""
 
-    Without any possible account, the file is the first of a new one.
+    possible: list[Account]  # every account of its kind
+    account: Account | None = None
+    new_for: Owner | None = None  # it is the first statement of a new account, which is theirs
+    by_number: bool = False  # the account's number says so
+
+
+def find_accounts(
+    conn: sqlite3.Connection, statement_types: list[str], numbers: tuple[str, ...], owner: Owner | None = None
+) -> Found:
+    """Find the account a file belongs to. Without an account and `new_for`, the user has to say.
+
+    `owner` is whose file it is, if the user said so. An account's number goes before that. With
+    one person, everything is theirs.
     """
     possible = [a for a in list_accounts(conn) if a.statement_type in statement_types]
     if len(statement_types) != 1:
-        return None, possible
+        return Found(possible)
     with_number = [account for account in possible if set(account.numbers) & set(numbers)]
     if len(with_number) == 1:
-        return with_number[0], possible
+        return Found(possible, with_number[0], by_number=True)
+    if (person := only_person(conn)) is not None:
+        theirs, owner = possible, Owner(person)
+    elif owner is None:
+        return Found(possible)
+    else:
+        theirs = [account for account in possible if account.owner_id == owner.id]
+        with_number = [account for account in theirs if account in with_number] or with_number
+        if len(with_number) == 1:
+            return Found(possible, with_number[0])
+    if with_number:
+        return Found(possible)  # several accounts end in these digits
+    if not theirs:
+        return Found(possible, new_for=owner)
     # An account can lack a number because nobody needed one to tell its files apart.
     [kind] = statement_types
     named_by_number = "last4" in (STATEMENT_TYPES[kind].file_name or "")
-    if len(possible) == 1 and (not numbers or not (possible[0].numbers or named_by_number)):
-        return possible[0], possible
-    return None, possible
+    if len(theirs) == 1 and (not numbers or not (theirs[0].numbers or named_by_number)):
+        return Found(possible, theirs[0])
+    return Found(possible)
 
 
 @dataclass(frozen=True)

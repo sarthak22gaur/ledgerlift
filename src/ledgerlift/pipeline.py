@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from ledgerlift.accounts import (
     find_account,
     learn_numbers,
     list_people,
+    only_person,
     statement_type_of,
 )
 from ledgerlift.exporters import (
@@ -188,10 +190,11 @@ def _saved_account(conn: sqlite3.Connection, file_hash: str) -> Account | None:
     return find_account(conn, file["account_id"]) if file and saved_statement(conn, file_hash) else None
 
 
-def account_of_file(conn: sqlite3.Connection, file_hash: str, institution: str, short_name: str) -> Account:
+def account_of_file(conn: sqlite3.Connection, file_hash: str, institution: str, short_name: str) -> Account | None:
     """The account of a file in raw/<institution>/<short name>.
 
-    A saved file stays in its account, whichever folder it is in.
+    A saved file stays in its account, whichever folder it is in. There is none if several people
+    use the ledger and nobody said whose the folder is.
     """
     saved = _saved_account(conn, file_hash)
     if saved is not None:
@@ -209,22 +212,25 @@ def scan(
 ) -> dict[str, int]:
     """Scan for source files and register them in the store.
 
-    Returns counts of new, existing, total files.
+    Returns counts of new, existing, total files, and of those left out because their folder has
+    no account.
     """
     paths.ensure_dirs()
     files = discover_source_files(paths, institution, account, year)
-    counts = {"new": 0, "existing": 0, "total": len(files)}
+    counts = {"new": 0, "existing": 0, "total": len(files), "left_out": 0}
 
     for file_path, inst, acct, yr in files:
         file_hash = hash_file(file_path)
         relative_path = file_path.relative_to(paths.raw).as_posix()
 
         existing = _store.get_source_file(conn, file_hash)
-        if existing is None:
-            _store.upsert_source_file(conn, file_hash, relative_path, account_of_file(conn, file_hash, inst, acct).id)
+        if existing is not None:
+            counts["existing"] += 1
+        elif (owned := account_of_file(conn, file_hash, inst, acct)) is not None:
+            _store.upsert_source_file(conn, file_hash, relative_path, owned.id)
             counts["new"] += 1
         else:
-            counts["existing"] += 1
+            counts["left_out"] += 1
 
     logger.info(
         "Scan complete: %d total, %d new, %d existing",
@@ -233,6 +239,16 @@ def scan(
         counts["existing"],
     )
     return counts
+
+
+def folders_without_account(conn: sqlite3.Connection, paths: Paths) -> dict[str, int]:
+    """The folders in raw/ whose files are left out, such as amex/credit-2, with how many those are."""
+    left_out: Counter[str] = Counter()
+    if only_person(conn) is None and paths.raw.is_dir():
+        for path, institution, short_name, _ in discover_source_files(paths):
+            if account_of_file(conn, hash_file(path), institution, short_name) is None:
+                left_out[f"{institution}/{short_name}"] += 1
+    return dict(left_out)
 
 
 def _needs_parsing(conn: sqlite3.Connection, file_hash: str, parser, force: bool) -> bool:
@@ -343,6 +359,9 @@ def parse_file(
     """
     file_hash = hash_file(file_path)
     account = account_of_file(conn, file_hash, institution, short_name)
+    if account is None:
+        logger.error("Not saved: %s: %s/%s isn't an account yet", file_path.name, institution, short_name)
+        return False
     statement_type = statement_type_of(account)
     if statement_type and not _needs_parsing(conn, file_hash, get_parser(statement_type), force):
         logger.info("Skipping already parsed file: %s", file_path.name)
@@ -371,13 +390,19 @@ def parse_all(
     """Parse all source files that need parsing. A file that fails doesn't stop the others."""
     paths.ensure_dirs()
     files = []
+    left_out = 0  # nobody said yet whose their folder is
     for path, inst, acct, _ in discover_source_files(paths, year=year):
         file_hash = hash_file(path)
         if saved := _saved_account(conn, file_hash):
             inst, acct = saved.institution, saved.short_name
         if institution in (None, inst) and account in (None, (inst, acct)):
-            files.append((path, file_hash, inst, acct))
-    counts = {"parsed": 0, "skipped": 0, "failed": 0, "warnings": 0, "total": len(files)}
+            if account_of_file(conn, file_hash, inst, acct) is None:
+                left_out += 1
+            else:
+                files.append((path, file_hash, inst, acct))
+    counts = {
+        "parsed": 0, "skipped": 0, "failed": 0, "warnings": 0, "total": len(files), "left_out": left_out,
+    }
 
     for file_path, file_hash, inst, acct in files:
         statement_type = statement_type_of(account_of_file(conn, file_hash, inst, acct))
@@ -532,6 +557,12 @@ def refresh(
     """Bring categories and transfer pairs up to date with the current rules."""
     enrich_all(conn, paths, before_file=before_file)
     run_transfer_matching(conn)
+
+
+def refresh_people(conn: sqlite3.Connection, paths: Paths) -> None:
+    """Bring what depends on people and owners up to date. Categories don't."""
+    run_transfer_matching(conn)
+    _store._auto_export_vault(conn, paths)
 
 
 def export_content(conn: sqlite3.Connection, kind: str, net: bool = False) -> bytes:

@@ -5,9 +5,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { mutate } from "swr";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AccountsPage from "@/app/accounts/page";
+import PeoplePage from "@/app/settings/people/page";
 import { AddFiles } from "@/components/statements/add-files";
 import { ImportList } from "@/components/statements/import-list";
 import { StatementList } from "@/components/statements/statement-list";
+import type { Person } from "@/lib/people";
 import type { ImportItem, Question, Statement } from "@/lib/statements";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/statements", useSearchParams: () => new URLSearchParams() }));
@@ -19,6 +21,8 @@ let container: HTMLDivElement;
 let calls: Call[];
 let answer: (call: Call) => Response;
 let items: ImportItem[];
+let people: Person[];
+const person = (id: number, name: string): Person => ({ id, name, statement_names: [], accounts: 1 });
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -26,6 +30,7 @@ beforeEach(() => {
   document.body.append(container);
   calls = [];
   items = [];
+  people = [person(1, "Pat")];
   answer = () => Response.json({ items });
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     if (init?.method) {
@@ -34,6 +39,7 @@ beforeEach(() => {
       return answer(call);
     }
     if (path === "/api/status") return Response.json({ refreshing: false, refreshes: 0, error: null, job: null, jobs: 0 });
+    if (path === "/api/people") return Response.json(people);
     if (path === "/api/filter-options") return Response.json({ institutions: [], categories: [], accounts: [], merchants: [] });
     return answer({ method: "GET", path, body: undefined });
   });
@@ -161,6 +167,51 @@ describe("adding files", () => {
   });
 });
 
+describe("with several people", () => {
+  beforeEach(() => { people = [person(1, "Pat"), person(2, "Sam")]; });
+  const unclear = (details: Partial<ImportItem> = {}) => item({ state: "needs_account", account: undefined, ...details });
+
+  it("asks whose a file is, and gives other files with the same question the same answer", async () => {
+    items = [unclear(), unclear({ id: "def" }), unclear({ id: "other", numbers: ["9999"] }), item({ id: "ready" })];
+    await mount(<ImportList />);
+    expect(container.textContent).toContain("Whose is this?");
+    await click("A new account for Sam");
+    await click("Same for the 1 other file like this");
+    await click("Use this account");
+    expect(calls[0].body).toEqual({
+      account: { statement_type: "chase_credit", name: "Chase credit card ••1234", owner_id: 2 }, same_for: ["def"],
+    });
+  });
+
+  it("chooses nothing by itself, and can share a new account", async () => {
+    items = [unclear({ accounts: [] })];
+    await mount(<ImportList />);
+    await click("Use this account");
+    expect(calls).toEqual([]);
+    await click("A new shared account");
+    await click("Use this account");
+    expect(calls[0].body).toMatchObject({ account: { owner_id: null } });
+  });
+
+  it("says that the account number went before the choice", async () => {
+    items = [item({ by_number: "1234" })];
+    await mount(<ImportList />);
+    expect(container.textContent).toContain("Account number ••1234 belongs to Pat, so this file goes there.");
+  });
+
+  it("uses the choice for the files of one drop only", async () => {
+    await mount(<AddFiles kinds={[]} />);
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["x"], "a.csv"), new File(["y"], "b.csv")] });
+    await click("Sam");
+    for (let drop = 0; drop < 2; drop++) {
+      await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    }
+    expect(calls.map((call) => call.path.split("name=")[1])).toEqual(["a.csv&person=2", "b.csv&person=2", "a.csv", "b.csv"]);
+  });
+});
+
 describe("the accounts page", () => {
   it("shows the accounts whichever answer arrives last", async () => {
     const editor = { accounts: [{ ...myCard, statement_type: "chase_credit", numbers: ["1234"], statements: 1 }], kinds: [] };
@@ -170,4 +221,30 @@ describe("the accounts page", () => {
     expect(container.textContent).toContain("New account");
     expect(container.textContent).toContain("My card");
   });
+});
+
+it("asks for both names and then whose the accounts are when a second person is added", async () => {
+  people = [person(1, "Me")];
+  answer = ({ method, path }) => {
+    if (method === "POST") people = [person(1, "Pat"), person(2, "Sam")];
+    return Response.json(path === "/api/rules/accounts" ? { accounts: [{ ...myCard, numbers: [], statements: 1 }], kinds: [] } : people);
+  };
+  await mount(<PeoplePage />);
+  expect(container.textContent).not.toContain("Remove");
+  await click("Add someone");
+  for (const [index, name] of ["Pat", "Sam"].entries()) {
+    const input = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input')[index];
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, name);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  const submit = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Add")!;
+  await act(async () => { submit.click(); });
+  expect(calls).toEqual([{ method: "POST", path: "/api/people", body: { name: "Sam", first_name: "Pat" } }]);
+  expect(document.body.textContent).toContain("Whose are these accounts?");
+  expect(document.querySelector('[aria-label="Owner of My card"]')?.textContent).toContain("Pat");
+  await click("Later");
+  expect(document.body.textContent).not.toContain("Whose are these accounts?");
+  expect(container.textContent).toContain("Sam");
 });

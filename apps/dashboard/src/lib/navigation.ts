@@ -34,6 +34,7 @@ export const SECTIONS: Section[] = [
     label: "Settings", href: "/rules", icon: Settings,
     pages: [
       { label: "Rules", href: "/rules" },
+      { label: "People", href: "/settings/people" },
       { label: "Data", href: "/settings" },
       { label: "Backup", href: "/settings/backup" },
       { label: "About", href: "/settings/about" },

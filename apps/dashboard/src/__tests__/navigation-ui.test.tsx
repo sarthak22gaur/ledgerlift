@@ -49,7 +49,7 @@ describe("sections", () => {
     ["/", "Home", "Home"], ["/monthly/", "Spending", "Month"], ["/calendar", "Spending", "Calendar"],
     ["/statements/", "Statements", "Statements"], ["/accounts/", "Statements", "Accounts"],
     ["/review/unresolved/", "Review", "Uncategorized"], ["/rules/", "Settings", "Rules"],
-    ["/settings/", "Settings", "Data"], ["/settings/backup/", "Settings", "Backup"],
+    ["/settings/", "Settings", "Data"], ["/settings/people/", "Settings", "People"], ["/settings/backup/", "Settings", "Backup"],
   ])("%s belongs to %s, %s", (path, section, page) => {
     const found = locate(path);
     expect([found.section?.label, found.page?.label]).toEqual([section, page]);
@@ -108,6 +108,7 @@ describe("home", () => {
     "/api/status": { refreshing: false, refreshes: 0, error: null, job: null, jobs: 0, sample: false },
     "/api/filter-options": { institutions: [], accounts: [], categories: [], merchants: [] },
     "/api/imports": { items: [] },
+    "/api/people": [{ id: 1, name: "Me", statement_names: [], accounts: 0 }],
     "/api/rules/accounts": { accounts: [], kinds: [] },
   };
   async function open() {

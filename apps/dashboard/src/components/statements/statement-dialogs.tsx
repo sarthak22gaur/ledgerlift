@@ -6,6 +6,7 @@ import { Questions } from "@/components/statements/questions";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { postJson, refetchAll, request } from "@/lib/api";
+import { usePeople } from "@/lib/people";
 import type { Account } from "@/lib/schemas";
 import { count, type Answers, type Question, type Statement } from "@/lib/statements";
 
@@ -27,6 +28,8 @@ export function ChangeAccountDialog({ statement, title, accounts, onClose }: Dia
   const [covered, setCovered] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [emptied, setEmptied] = useState<Account | null>(null);
+  const people = usePeople();
   const current = accounts.find((a) => a.id === statement.account.id);
   const others = accounts.filter((a) => a !== current && a.statement_type && a.statement_type === current?.statement_type);
 
@@ -42,14 +45,46 @@ export function ChangeAccountDialog({ statement, title, accounts, onClose }: Dia
       setQuestions(result.questions);
       setCovered(result.covered);
       if (!result.questions.length && !result.covered) {
+        if (people.length > 1 && current?.statements === 1) setEmptied(current); // this was its only one
+        else onClose();
         void refetchAll();
-        onClose();
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "This statement couldn't be moved.");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function removeAccount(account: Account) {
+    setBusy(true);
+    setError(null);
+    try {
+      await request(`/api/rules/accounts?id=${account.id}`, { method: "DELETE" });
+      void refetchAll();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The account couldn't be removed.");
+      setBusy(false);
+    }
+  }
+
+  if (emptied) {
+    return (
+      <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+        <DialogContent className="sm:max-w-md" showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>Remove the empty account?</DialogTitle>
+            <DialogDescription>The statement was moved. “{emptied.name}” has no statements now.</DialogDescription>
+          </DialogHeader>
+          <ErrorText>{error}</ErrorText>
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={onClose}>Keep it</Button>
+            <Button disabled={busy} onClick={() => void removeAccount(emptied)}>Remove account</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
   }
 
   return (

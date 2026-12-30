@@ -150,6 +150,11 @@ def reasons_to_stop(conn: sqlite3.Connection, raw: Path) -> list[str]:
         check(_count(conn, f"{table} t WHERE NOT EXISTS (SELECT 1 FROM accounts a "
                            "WHERE a.institution = t.institution AND a.account_name = t.account_name)"),
               f"row(s) of {table} name an account that isn't in the list of accounts.")
+    check(_count(conn, "source_files f WHERE NOT EXISTS (SELECT 1 FROM accounts a "
+                       "WHERE a.institution = f.institution AND a.account_name = f.account_name) "
+                       "AND NOT EXISTS (SELECT 1 FROM statements s WHERE s.source_file_hash = f.file_hash)"),
+          "of these files could never be read, which can be why the account is missing. Remove them on the "
+          "Statements page of the last LedgerLift that uses schema 4 (commit 8df3c0e).")
     check(_count(conn, "statements s JOIN source_files f ON f.file_hash = s.source_file_hash "
                        "WHERE (s.institution, s.account_name) != (f.institution, f.account_name)"),
           "statement(s) name another account than their file.")

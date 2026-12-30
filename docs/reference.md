@@ -58,6 +58,24 @@ ledgerlift scan
 ledgerlift scan --account chase/checking --year 2023
 ```
 
+### people and accounts — Say whose accounts these are
+
+```bash
+ledgerlift people list
+ledgerlift people add Sam
+ledgerlift people rename Me Pat
+ledgerlift people remove Sam --to Pat     # or --shared. Statements always stay
+
+# Give an account with all of its history to someone, or share it
+ledgerlift accounts set-owner chase/credit --person Sam
+ledgerlift accounts set-owner chase/checking --shared
+
+# Add an account before putting its files into raw/amex/credit-2
+ledgerlift accounts add amex/credit-2 --person Sam
+```
+
+`intake` and `e2e` take `--person NAME` or `--shared` too, for the files in the drop folder. An account number that the ledger knows goes before that. With several people, files that could belong to more than one of them wait in the drop folder until someone says whose they are, and files in a folder of `raw/` that has no account are left out.
+
 ### parse — Parse statements into structured data
 
 ```bash
@@ -237,7 +255,7 @@ By their name, then by the text in them:
 | Any CSV with Amex's column headers | Amex | Credit |
 | Any PDF with the bank's typical text | All banks with PDF statements | |
 
-The parser for that kind of statement then reads the file. The account number it finds, or the one in the file's name, decides which of your accounts the file belongs to.
+The parser for that kind of statement then reads the file. The account number it finds, or the one in the file's name, decides which of your accounts the file belongs to. If that isn't certain, LedgerLift asks. With several people, it doesn't compare such a file with anything before it knows whose it is.
 
 ## Enrichment
 
@@ -261,6 +279,7 @@ Accounts, with their names, numbers and opening and closing dates, are in the `a
 ```yaml
 people:
   - name: Me
+    statement_names: ["MY NAME"]   # how banks write it, optional
 accounts:
   - account: chase/credit          # the bank and the account's short name, which never changes
     owner: Me                      # one of the people, or "shared"
@@ -277,7 +296,7 @@ accounts:
     savings_of: sofi/bank          # its rows are in the statements of this account
 ```
 
-Only `account` is required. Category rules in YAML name an account the same way: `when: {account: chase/checking}`.
+Only `account` is required, and `owner` if there are several people. Category rules in YAML name an account the same way: `when: {account: chase/checking}`.
 
 The preferred way to add or edit merchant/category rules is the app, under Settings → Rules. **Import rules** there replaces the kinds of rules a file has, and shows what would change first. `ledgerlift rules import` with a single file adds to them, and skips the ones you already have. After editing them with SQL instead, run `ledgerlift enrich --force`.
 

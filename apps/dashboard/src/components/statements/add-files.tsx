@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { mutate } from "swr";
 import { FileUp, LoaderCircle, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { request } from "@/lib/api";
+import { usePeople } from "@/lib/people";
 import { cn } from "@/lib/utils";
 
 type Upload = { id: number; name: string; error?: string };
@@ -16,11 +18,20 @@ export function AddFiles({ kinds = [], compact = false }: { kinds?: string[]; co
   const [uploads, setUploads] = useState<Upload[]>([]);
   const nextId = useRef(0);
   const queue = useRef(Promise.resolve());
+  const people = usePeople();
+  const [chosen, setChosen] = useState(""); // whose the next files are. Empty: ask if unclear
+  const choices = [
+    { value: "", label: "Ask me if unclear" },
+    ...people.map((person) => ({ value: String(person.id), label: person.name })),
+    { value: "shared", label: "Shared" },
+  ];
+  const owner = people.length > 1 && choices.some(({ value }) => value === chosen) ? chosen : "";
 
   useEffect(() => {
     async function upload(id: number, file: File) {
+      const person = owner ? `&person=${owner}` : "";
       try {
-        await request(`/api/imports/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+        await request(`/api/imports/files?name=${encodeURIComponent(file.name)}${person}`, { method: "POST", body: file });
         await Promise.all([mutate("/api/imports"), mutate("/api/status")]);
         setUploads((current) => current.filter((item) => item.id !== id));
       } catch (e) {
@@ -36,6 +47,7 @@ export function AddFiles({ kinds = [], compact = false }: { kinds?: string[]; co
       ));
       setUploads((current) => [...current, ...refused, ...added.map(({ id, file }) => ({ id, name: file.name }))]);
       for (const { id, file } of added) queue.current = queue.current.then(() => upload(id, file));
+      if (added.length) setChosen(""); // it doesn't count for the next files
     }
 
     const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files");
@@ -71,7 +83,7 @@ export function AddFiles({ kinds = [], compact = false }: { kinds?: string[]; co
       window.removeEventListener("drop", drop);
       picker.removeEventListener("change", pick);
     };
-  }, []);
+  }, [owner]);
 
   return (
     <section aria-label="Add statements" className="space-y-3">
@@ -91,6 +103,33 @@ export function AddFiles({ kinds = [], compact = false }: { kinds?: string[]; co
         </div>
         <Button className={cn(!compact && "mt-4")} aria-describedby="add-files-help" onClick={() => input.current?.click()}>Choose files</Button>
         <input ref={input} type="file" multiple accept=".pdf,.csv" className="hidden" aria-label="Statement files" />
+        {people.length > 1 && (
+          <div className={cn("text-sm", compact ? "basis-full" : "mt-4")}>
+            <fieldset className="hidden flex-wrap items-center gap-x-4 gap-y-1.5 sm:flex">
+              <legend className="float-left mr-1 font-medium">Whose are they?</legend>
+              {choices.map(({ value, label }) => (
+                <label key={value} className="flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="radio" name="whose-files" className="size-4 shrink-0 accent-primary"
+                    checked={owner === value} onChange={() => setChosen(value)}
+                  />
+                  {label}
+                </label>
+              ))}
+            </fieldset>
+            <div className="flex flex-wrap items-center gap-2 sm:hidden">
+              <span aria-hidden="true" className="font-medium">Whose are they?</span>
+              <Select value={owner} onValueChange={(value) => setChosen(value ?? "")}>
+                <SelectTrigger aria-label="Whose are they?" className="max-w-full">
+                  <SelectValue>{(value: string) => choices.find((choice) => choice.value === value)?.label}</SelectValue>
+                </SelectTrigger>
+                <SelectContent alignItemWithTrigger={false} className="w-auto">
+                  {choices.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        )}
         {kinds.length > 0 && (
           <details className="mt-4 max-w-lg text-xs text-muted-foreground">
             <summary className="cursor-pointer hover:text-foreground">Which banks work?</summary>

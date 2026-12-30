@@ -553,8 +553,10 @@ def move_statement(
 ) -> None:
     """Put a file's transactions into another account.
 
-    Those that only this file has keep their IDs. Those another file has too stay behind, and
-    this file's rows are compared with the new account instead. Raises NeedsAnswers.
+    Those that only this file has keep their IDs, unless the new account has the same purchase
+    already. Its ID then stays, so that moving a file away and back changes nothing. Those another
+    file has too stay behind, and this file's rows are compared with the new account instead.
+    Raises NeedsAnswers.
     """
     answers = answers or {}
     file = _source_file(conn, file_hash)
@@ -605,7 +607,7 @@ def move_statement(
                 )
             elif twin:
                 mine = _purchase(_transaction(conn, own), purchases[index].periods)
-                choice = _choose(known[twin], mine, mine, overridden, answers, questions)
+                choice = _choose(known[twin], mine, known[twin], overridden, answers, questions)
                 if choice:
                     merges.append(choice)
                     ids[index] = choice[0]

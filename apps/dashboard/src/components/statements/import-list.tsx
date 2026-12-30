@@ -11,7 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { postJson, request, useApi, useRefreshStatus } from "@/lib/api";
 import { formatDate, formatDateRange } from "@/lib/date";
-import { count, countsText, progressText, transactionsUrl, type ImportItem, type ImportState } from "@/lib/statements";
+import { ownerName, usePeople } from "@/lib/people";
+import { count, countsText, progressText, sameQuestion, transactionsUrl, type ImportItem, type ImportState } from "@/lib/statements";
 import { cn } from "@/lib/utils";
 
 type Listing = { items: ImportItem[] };
@@ -34,6 +35,7 @@ const FINISHED: ImportState[] = ["duplicate", "imported"];
 
 type RowProps = {
   item: ImportItem;
+  same: ImportItem[]; // others with the same question
   busy: boolean; // the app is working on something, so changes would have to wait
   current: boolean; // it is working on this file
   onChange: (item: ImportItem, change: object) => void;
@@ -41,8 +43,9 @@ type RowProps = {
   onImport: (item: ImportItem) => void;
 };
 
-function ImportRow({ item, busy, current, onChange, onRemove, onImport }: RowProps) {
+function ImportRow({ item, same, busy, current, onChange, onRemove, onImport }: RowProps) {
   const [choosing, setChoosing] = useState(false);
+  const people = usePeople();
   const { state, account, counts, period } = item;
   const badge = BADGES[state];
   const remove = (label: string, variant: "outline" | "ghost" = "ghost") => (
@@ -62,7 +65,11 @@ function ImportRow({ item, busy, current, onChange, onRemove, onImport }: RowPro
             {account?.name ?? item.name}
             {account?.is_new && state !== "imported" && <span className="ml-2 text-xs font-normal text-muted-foreground">New account</span>}
           </p>
-          {account && <p className="truncate text-xs text-muted-foreground">{item.name}</p>}
+          {account && (
+            <p className="truncate text-xs text-muted-foreground">
+              {people.length > 1 && `${ownerName(people, account.ownerId)} · `}{item.name}
+            </p>
+          )}
         </div>
         <Badge variant={badge.variant}>
           {current && <LoaderCircle className="animate-spin" aria-hidden="true" />}
@@ -82,6 +89,11 @@ function ImportRow({ item, busy, current, onChange, onRemove, onImport }: RowPro
         </p>
       )}
 
+      {item.by_number && account && people.length > 1 && (
+        <p className="text-sm">
+          Account number ••{item.by_number} {account.ownerId === null ? "is shared" : `belongs to ${ownerName(people, account.ownerId)}`}, so this file {state === "imported" ? "was added" : "goes"} there.
+        </p>
+      )}
       {item.changed && (
         <p className="text-sm">
           {item.alone
@@ -130,7 +142,11 @@ function ImportRow({ item, busy, current, onChange, onRemove, onImport }: RowPro
           current={account?.is_new ? undefined : account}
           submitLabel="Use this account"
           busy={busy}
-          onChoose={(chosen) => { setChoosing(false); onChange(item, { account: chosen }); }}
+          same={!choosing && same.length > 0 ? `the ${count(same.length, "other file")} like this` : undefined}
+          onChoose={(chosen, sameForOthers) => {
+            setChoosing(false);
+            onChange(item, { account: chosen, ...(sameForOthers ? { same_for: same.map((other) => other.id) } : {}) });
+          }}
           onCancel={choosing ? () => setChoosing(false) : undefined}
         />
       )}
@@ -248,6 +264,7 @@ export function ImportList() {
           <ImportRow
             key={item.id}
             item={item}
+            same={item.state === "needs_account" ? sameQuestion(item, items) : []}
             busy={busy}
             current={(item.state === "checking" || item.state === "ready") && job?.name === item.name}
             onChange={(changed, change) => void run(() => postJson<Listing>(path(changed), change, "PATCH"))}

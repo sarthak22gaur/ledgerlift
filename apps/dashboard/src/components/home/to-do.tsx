@@ -5,6 +5,7 @@ import { ArrowRight } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useApi, useReviewCounts } from "@/lib/api";
 import { monthRanges } from "@/lib/months";
+import { groupByOwner, usePeople } from "@/lib/people";
 import { count, type Coverage, type Statement } from "@/lib/statements";
 
 const SHOWN_RANGES = 3;
@@ -18,7 +19,11 @@ function Loading() {
 /** Statements that the bank should have by now. */
 export function WhatsMissing() {
   const { data, error } = useApi<Coverage[]>("/api/coverage");
-  const missing = (data ?? []).filter((coverage) => coverage.missing_months.length > 0);
+  const people = usePeople();
+  const several = people.length > 1;
+  const incomplete = (data ?? []).filter((coverage) => coverage.missing_months.length > 0);
+  const owners = (coverages: Coverage[]) => groupByOwner(people, coverages, ({ account }) => account.ownerId);
+  const missing = several ? owners(incomplete).flatMap((group) => group.items) : incomplete;
   const row = ({ account, missing_months }: Coverage) => {
     const ranges = monthRanges(missing_months);
     return (
@@ -30,6 +35,17 @@ export function WhatsMissing() {
     );
   };
 
+  const list = (coverages: Coverage[]) => several ? (
+    <div className="space-y-3">
+      {owners(coverages).map((group) => (
+        <div key={group.owner} className="space-y-1.5">
+          <h3 className="text-xs font-medium text-muted-foreground">{group.name}</h3>
+          <ul className="space-y-1.5">{group.items.map(row)}</ul>
+        </div>
+      ))}
+    </div>
+  ) : <ul className="space-y-1.5">{coverages.map(row)}</ul>;
+
   return (
     <Card>
       <CardHeader><CardTitle><h2>What&apos;s missing</h2></CardTitle></CardHeader>
@@ -38,11 +54,11 @@ export function WhatsMissing() {
           <p className="text-muted-foreground">Nothing. You have every statement that should be out by now.</p>
         ) : (
           <>
-            <ul className="space-y-1.5">{missing.slice(0, SHOWN_ACCOUNTS).map(row)}</ul>
+            {list(missing.slice(0, SHOWN_ACCOUNTS))}
             {missing.length > SHOWN_ACCOUNTS && (
               <details>
                 <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">{missing.length - SHOWN_ACCOUNTS} more</summary>
-                <ul className="mt-1.5 space-y-1.5">{missing.slice(SHOWN_ACCOUNTS).map(row)}</ul>
+                <div className="mt-1.5">{list(missing.slice(SHOWN_ACCOUNTS))}</div>
               </details>
             )}
             <p className="text-xs text-muted-foreground">

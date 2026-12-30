@@ -24,6 +24,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route, Router
 
 from ledgerlift import __version__, pipeline
+from ledgerlift.accounts import SHARED, Owner
 from ledgerlift.config import LOG_NAME
 from ledgerlift.linking import NeedsAnswers
 from ledgerlift.parsers import STATEMENT_TYPES
@@ -35,7 +36,7 @@ from ledgerlift.server.requests import BadRequest, parse, receive_file
 from ledgerlift.server.settings import Settings, SettingsError
 from ledgerlift.server.ui import pages
 from ledgerlift.server.worker import Worker
-from ledgerlift.services import AlreadyCovered, NotPossible, imports, reads, rules, statements
+from ledgerlift.services import AlreadyCovered, NotPossible, imports, people, reads, rules, statements
 from ledgerlift.services.coverage import coverage_report
 from ledgerlift.services.filters import (
     first_values,
@@ -191,6 +192,7 @@ READS: dict[str, Read] = {
     "/filter-options": lambda conn, params: reads.filter_options(conn),
     "/statements": lambda conn, params: statements.list_statements(conn),
     "/coverage": lambda conn, params: coverage_report(conn),
+    "/people": lambda conn, params: people.list_people(conn),
     "/rules": _rules,
     "/rules/accounts": lambda conn, params: {
         "accounts": rules.list_accounts(conn),
@@ -214,6 +216,14 @@ def _required(params: Params, name: str) -> str:
     if not value:
         raise BadRequest(f"Missing {name} query param")
     return value
+
+
+def _owner_param(params: Params, name: str) -> Owner | None:
+    """A person's ID or "shared", if the page sent one."""
+    value = params.get(name)
+    if not value:
+        return None
+    return Owner(None) if value == SHARED else Owner(_whole_number(params, name))
 
 
 def _whole_number(params: Params, name: str) -> int:
@@ -270,6 +280,11 @@ class AccountChoice(BaseModel):
     id: int | None = None
     statement_type: str | None = None  # of the new account
     name: str | None = None  # of the new account
+    owner_id: int | None = None  # of the new account. Null: shared. With one person, it isn't needed
+
+    @property
+    def owner(self) -> Owner | None:
+        return Owner(self.owner_id) if "owner_id" in self.model_fields_set else None
 
 
 class ImportChange(BaseModel):
@@ -279,6 +294,7 @@ class ImportChange(BaseModel):
     answers: dict[str, str] = {}
     import_anyway: bool | None = None
     again: bool = False  # read the file again
+    same_for: list[str] = []  # other files that are waiting for the same answer
 
 
 class StatementChange(BaseModel):
@@ -344,18 +360,26 @@ def import_routes(
         return listing()
 
     async def add_file(request: Request) -> Response:
+        owner = _owner_param(first_values(request.query_params.multi_items()), "person")
+
+        def check_owner() -> None:
+            with closing(get_connection(paths.db)) as conn:
+                people.check_owner(conn, owner)
+
+        if owner is not None:
+            await run_in_threadpool(check_owner)
         partial, name = await _receive(request, paths)
-        item = await run_in_threadpool(inbox.add, partial, name)
+        item = await run_in_threadpool(inbox.add, partial, name, owner)
         check_files()
         return JSONResponse(item.describe(), status_code=201)
 
     async def change_item(request: Request) -> Response:
         body = parse(ImportChange, await request.body())
         choice = body.account
-        new = (choice.statement_type, choice.name) if choice and choice.statement_type else None
+        new = (choice.statement_type, choice.name, choice.owner) if choice and choice.statement_type else None
         await _run(worker, "check", lambda conn: inbox.change(
             conn, request.path_params["id"], choice.id if choice and not new else None, new,
-            body.answers, body.import_anyway, body.again,
+            body.answers, body.import_anyway, body.again, body.same_for,
         ))
         return listing()
 
@@ -405,7 +429,7 @@ def statement_routes(paths: Paths, worker: Worker, inbox: imports.Inbox) -> list
             try:
                 statements.change_account(
                     conn, paths, request.path_params["id"], body.account.id, body.account.name, body.answers,
-                    body.anyway,
+                    body.anyway, body.account.owner,
                 )
             except NeedsAnswers as exc:
                 questions = [imports.describe_question(question, conn) for question in exc.questions]
@@ -480,6 +504,43 @@ def statement_routes(paths: Paths, worker: Worker, inbox: imports.Inbox) -> list
         Route("/statements/{id}/reprocess", reprocess, methods=["POST"]),
         Route("/reprocess", reprocess_all, methods=["POST"]),
         Route("/scan", scan, methods=["POST"]),
+    ]
+
+
+# --- People ---------------------------------------------------------------------
+
+
+def people_routes(worker: Worker, inbox: imports.Inbox) -> list[Route]:
+    async def change(work: Callable[[sqlite3.Connection], Any]) -> Response:
+        def job(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            work(conn)
+            inbox.preview(conn)  # whose a file is can be clear now, or not any more
+            return people.list_people(conn)
+
+        return JSONResponse(await _run(worker, "people", job))
+
+    async def add(request: Request) -> Response:
+        body = parse(people.NewPerson, await request.body())
+        return await change(lambda conn: people.add_person(conn, body))
+
+    async def edit(request: Request) -> Response:
+        body = parse(people.PersonChange, await request.body())
+        return await change(lambda conn: people.change_person(conn, request.path_params["id"], body))
+
+    async def remove(request: Request) -> Response:
+        """With `to`, a person's ID or "shared", their accounts go there."""
+        to = _owner_param(first_values(request.query_params.multi_items()), "to")
+        return await change(lambda conn: people.remove_person(conn, request.path_params["id"], to))
+
+    async def set_owners(request: Request) -> Response:
+        body = parse(people.AccountOwners, await request.body())
+        return await change(lambda conn: people.set_owners(conn, body.accounts))
+
+    return [
+        Route("/people", add, methods=["POST"]),
+        Route("/people/owners", set_owners, methods=["PUT"]),
+        Route("/people/{id:int}", edit, methods=["PATCH"]),
+        Route("/people/{id:int}", remove, methods=["DELETE"]),
     ]
 
 
@@ -634,6 +695,7 @@ class OpenLedger:
         routes.append(Route("/rules/import", self._import_rules, methods=["POST"]))
         routes += import_routes(self.paths, self.worker, self._inbox, self._check_files)
         routes += statement_routes(self.paths, self.worker, self._inbox)
+        routes += people_routes(self.worker, self._inbox)
         return routes
 
 
