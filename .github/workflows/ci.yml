@@ -1,7 +1,10 @@
 name: CI
 
-# Runs only when started by hand, on one system at a time.
+# Pushes and pull requests are tested on Linux. Start a run by hand for macOS or Windows.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
     inputs:
       system:
@@ -14,13 +17,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.system || 'ubuntu-latest' }}
   cancel-in-progress: true
 
 jobs:
   python:
-    name: Python on ${{ inputs.system }}
-    runs-on: ${{ inputs.system }}
+    name: Python on ${{ inputs.system || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.system || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,8 +56,8 @@ jobs:
 
   # Build a release, and use it on a computer without Python, Node.js or uv.
   install:
-    name: Install on ${{ inputs.system }}
-    runs-on: ${{ inputs.system }}
+    name: Install on ${{ inputs.system || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.system || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

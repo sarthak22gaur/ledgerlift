@@ -249,7 +249,7 @@ class Ledgers:
         # Finder and terminals copy a path with quotes around it if it has spaces.
         source = Path(parse(Source, await request.body()).path.strip().strip("'\"")).expanduser()
         if not source.is_absolute():
-            raise NotPossible("Enter the full path of the folder. It starts with / or ~.")
+            raise NotPossible(f"Enter the full path of the folder, such as {Path.home() / 'ledgerlift'}.")
         if source.is_file():
             source = source.parent
         async with self._changing:

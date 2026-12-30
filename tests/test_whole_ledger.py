@@ -342,7 +342,7 @@ def test_bringing_over_a_ledger_leaves_the_original_identical(app: App, paths, t
     assert tree(paths.raw) == tree(old.raw)
 
 
-@pytest.mark.parametrize(("path", "message"), [("", "full path"), ("ledger", "full path"), ("/nowhere/x", "No ledger found")])
+@pytest.mark.parametrize(("path", "message"), [("", "full path"), ("ledger", "full path"), ("~/nowhere/x", "No ledger found")])
 def test_a_wrong_folder_is_explained(app: App, path: str, message: str) -> None:
     assert message in error(app.client.post("/api/adopt", content=json.dumps({"path": path})))
 
