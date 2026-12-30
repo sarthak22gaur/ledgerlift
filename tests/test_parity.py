@@ -1,6 +1,6 @@
 """The Python data layer returns what the dashboard's former TypeScript one did.
 
-Seven differences are intended:
+Nine differences are intended:
 
 - Override patterns are Python regular expressions, as they are when rules are applied. The
   recorded patterns mean the same in both languages, so nothing here depends on it.
@@ -19,6 +19,10 @@ Seven differences are intended:
   case is checked and then added by hand, so that the later calls still compare in full.
 - Among rules with equal priority, your own apply and are listed before the built-in ones.
   TypeScript listed them in the order they were added. The recorded lists are rearranged.
+- The accounts to filter by come with their institution, because two banks can both have an
+  account called credit. The recorded names are compared without it.
+- An account is one entry with all its numbers. TypeScript had one entry per number. Requests
+  and lists about accounts are tested elsewhere and skipped here.
 
 Amounts may differ by 1e-9. Rows may only trade places where the SQL leaves the order open,
 because they are equal in the column it sorts by.
@@ -53,7 +57,7 @@ INVALID_REGEX = '"pattern": "(unclosed"'
 
 RULE_TABLES = (
     "merchant_rules", "category_rules", "merchant_overrides", "category_overrides",
-    "accounts", "internal_counterparties",
+    "internal_counterparties",
 )
 
 
@@ -108,6 +112,11 @@ def _rule_tables(conn: sqlite3.Connection) -> dict[str, Any]:
     return {**tables, "dirty": [dict(row) for row in dirty]}
 
 
+def _with_plain_account_names(options: dict[str, Any]) -> dict[str, Any]:
+    names = sorted({value.split("/", 1)[1] for value in options["accounts"]})
+    return {key: value for key, value in options.items() if key != "accountNames"} | {"accounts": names}
+
+
 FUNCTIONS: dict[str, Callable] = {
     "parseFilters": lambda conn, text: parse_filters(_query_string(text)),
     "parseMonthlyFilters": lambda conn, text: parse_monthly_filters(_query_string(text)),
@@ -131,7 +140,7 @@ FUNCTIONS: dict[str, Callable] = {
         conn, month, filters, date.fromisoformat(today)
     ),
     "getDateRange": lambda conn: reads.date_range(conn, date.fromisoformat(TODAY)),
-    "getFilterOptions": reads.filter_options,
+    "getFilterOptions": lambda conn: _with_plain_account_names(reads.filter_options(conn)),
     "walkTransactions": _walk(reads.transactions),
     "walkMerchants": _walk(reads.all_merchants),
     "walkUnresolved": _walk(reads.unresolved_transactions),
@@ -141,7 +150,6 @@ FUNCTIONS: dict[str, Callable] = {
     "listCategoryRules": rules.list_category_rules,
     "listMerchantOverrides": rules.list_merchant_overrides,
     "listCategoryOverrides": rules.list_category_overrides,
-    "listAccounts": rules.list_accounts,
     "listCounterparties": rules.list_counterparties,
     "ruleTables": _rule_tables,
 }
@@ -263,7 +271,11 @@ def _differences(name: str, paths: Any, db: Path) -> Iterator[str]:
         for item in recorded["results"]:
             fn, args = item["fn"], item["args"]
             expected = _expand(item["result"], transactions)
-            if fn != "ruleTables":  # these are the stored rows, not a list in the order rules apply
+            if fn == "listAccounts" or (fn == "request" and args[1].startswith("/api/rules/accounts")):
+                continue
+            if fn == "ruleTables":  # the stored rows, not a list in the order rules apply
+                del expected["accounts"]
+            else:
                 expected = _user_rules_first(expected)
             if fn == "request":
                 method, url, body = args

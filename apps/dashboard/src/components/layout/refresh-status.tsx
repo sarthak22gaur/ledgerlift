@@ -4,10 +4,10 @@ import { useEffect, useRef } from "react";
 import { LoaderCircle } from "lucide-react";
 import { refetchAll, useRefreshStatus } from "@/lib/api";
 
-/** Says that categories are being updated, and loads the page's data again afterwards. */
+/** Says that categories are being updated. Loads the page's data again after that or another job. */
 export default function RefreshStatus() {
   const { data } = useRefreshStatus();
-  const finished = data?.refreshes;
+  const finished = data && `${data.refreshes}/${data.jobs}`;
   const seen = useRef(finished);
 
   useEffect(() => {

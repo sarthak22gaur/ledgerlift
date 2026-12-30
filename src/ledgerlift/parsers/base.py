@@ -4,10 +4,9 @@ To add support for a new institution or account type:
 
 1. Create a new module in ``src/ledgerlift/parsers/`` (e.g., ``mybank_checking_pdf.py``).
 2. Subclass :class:`BaseParser` and implement :attr:`name`, :attr:`version`, and :meth:`parse`.
-3. Register the parser in ``parsers/__init__.py`` ``PARSER_REGISTRY`` with the key
-   ``(institution, account_name)`` (e.g., ``("mybank", "checking")``).
+3. Add a ``StatementType`` to ``STATEMENT_TYPES`` in ``parsers/__init__.py``. It names the
+   institution and the usual account, and says how to recognize the file.
 4. Add the institution/account to ``config.py`` ``SUPPORTED_SOURCES``.
-5. Optionally add intake auto-detection in ``intake.py`` (filename pattern or content sniffing).
 
 See ``chase_checking_pdf.py`` (PDF) or ``amex_credit_csv.py`` (CSV) for reference
 implementations.

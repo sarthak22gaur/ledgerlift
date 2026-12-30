@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 
 # Common date formats in Chase statements
 # e.g., "01/15", "01/15/2023", "January 15, 2023", "01/15/23"
@@ -92,11 +92,34 @@ def parse_date_mon_dd_yyyy(date_str: str) -> date | None:
         return None
 
 
+# "12/28/2024", "12/28/24" and "Dec 28, 2024"
+STATED_YEAR_RE = re.compile(r"\d{1,2}/\d{1,2}/(\d{4}|\d{2})(?!\d)|[A-Za-z]{3}\s+\d{1,2},\s+\d{4}")
+
+# A row can be dated a little after the statement it is in, and any time before it.
+DAYS_AFTER_END = timedelta(days=7)
+
+
+def date_in_statement(date_str: str, end: date) -> date | None:
+    """Parse the date of a row in a statement that ends on `end`.
+
+    A year in the row counts. Without one, it is the last year that doesn't put the row after
+    the statement.
+    """
+    if STATED_YEAR_RE.match(date_str.strip()):
+        return parse_transaction_date(date_str, end.year)
+    for year in (end.year + 1, end.year, end.year - 1):
+        found = parse_transaction_date(date_str, year)
+        if found and found <= end + DAYS_AFTER_END:
+            return found
+    return None
+
+
 def parse_transaction_date(date_str: str, year: int) -> date | None:
-    """Parse a transaction date in any supported format.
+    """Parse a transaction date in any supported format. `year` is for those without one.
 
     Handles:
-    - "MM/DD/YYYY" (Amex, Wealthfront Green Dot)
+    - "MM/DD/YYYY" (Amex, Wealthfront)
+    - "MM/DD/YY" (Deserve)
     - "Mon DD, YYYY" (SoFi)
     - "MM/DD" (Chase)
     - "Mon DD" (Capital One)
@@ -108,15 +131,11 @@ def parse_transaction_date(date_str: str, year: int) -> date | None:
     if "|" in s:
         s = s.split("|")[0].strip()
 
-    # Try MM/DD/YYYY first (has its own year, ignores `year` param)
-    result = parse_date_mmddyyyy(s)
-    if result:
-        return result
-
-    # Try Mon DD, YYYY (SoFi — has its own year, ignores `year` param)
-    result = parse_date_mon_dd_yyyy(s)
-    if result:
-        return result
+    stated = STATED_YEAR_RE.match(s)
+    if stated:
+        if stated.group(1) and len(stated.group(1)) == 2:
+            return parse_date_mmdd(s, 2000 + int(stated.group(1)))
+        return parse_date_mmddyyyy(s) or parse_date_mon_dd_yyyy(s)
 
     # Try MM/DD (uses provided year)
     result = parse_date_mmdd(s, year)

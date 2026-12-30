@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CategorizationReviewList from "@/app/review/categorization/review-list";
 import CategorizationPage from "@/app/review/categorization/page";
 import { mutate } from "swr";
+import { formatAccount } from "@/lib/display-names";
 import type { CategorizationReviewRow } from "@/server/data/types";
 
 const { push, refetchAll, currentParams } = vi.hoisted(() => ({
@@ -14,7 +15,7 @@ const { push, refetchAll, currentParams } = vi.hoisted(() => ({
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }), usePathname: () => "/review/categorization", useSearchParams: () => new URLSearchParams(currentParams.value) }));
 vi.mock("@/components/layout/app-shell", () => ({ default: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
-vi.mock("@/lib/api", async (original) => ({ ...await original<typeof import("@/lib/api")>(), refetchAll }));
+vi.mock("@/lib/api", async (original) => ({ ...await original<typeof import("@/lib/api")>(), refetchAll, useAccountLabels: () => formatAccount }));
 
 function transaction(id: string): CategorizationReviewRow {
   return {

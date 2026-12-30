@@ -25,8 +25,11 @@ def _direction(value: str | None) -> Direction | None:
         return None
 
 
-def _load_statement(conn: sqlite3.Connection, row: sqlite3.Row) -> ParsedStatement:
-    raw_rows = conn.execute("SELECT * FROM raw_transactions WHERE statement_id = ?", (row["id"],))
+def load_statement(conn: sqlite3.Connection, row: sqlite3.Row) -> ParsedStatement:
+    """Rebuild what the parser returned, in the same row order, without its text and warnings."""
+    raw_rows = conn.execute(
+        "SELECT * FROM raw_transactions WHERE statement_id = ? ORDER BY id", (row["id"],)
+    )
     return ParsedStatement(
         source_file_hash=row["source_file_hash"],
         source_file_path=row["source_file_hash"],
@@ -46,6 +49,7 @@ def _load_statement(conn: sqlite3.Connection, row: sqlite3.Row) -> ParsedStateme
                 amount_str=str(raw["amount"]) if raw["amount"] is not None else "0",
                 direction=_direction(raw["direction"]),
                 reference_number=raw["reference_number"],
+                section=raw["category_raw"],
             )
             for raw in raw_rows
         ],
@@ -59,7 +63,7 @@ def reconcile_all(conn: sqlite3.Connection) -> dict[str, ReconciliationResult]:
     """Return a result per statement ID. Statements that can't be checked are left out."""
     results = {}
     for row in conn.execute("SELECT * FROM statements").fetchall():
-        result = reconcile_statement(_load_statement(conn, row))
+        result = reconcile_statement(load_statement(conn, row))
         if result is not None:
             results[row["id"]] = result
     return results

@@ -35,6 +35,13 @@ export function formatAccountName(raw: string): string {
   return ACCOUNT_NAMES[raw] ?? raw.charAt(0).toUpperCase() + raw.slice(1);
 }
 
+/** Describe an account without a name of its own. Links from before have no institution. */
+export function formatAccount(account: string): string {
+  const slash = account.indexOf("/");
+  const name = formatAccountName(account.slice(slash + 1));
+  return slash < 0 ? name : `${formatInstitution(account.slice(0, slash))} ${name}`;
+}
+
 export function formatAccountType(raw: string): string {
   return ACCOUNT_TYPE_NAMES[raw] ?? raw.charAt(0).toUpperCase() + raw.slice(1);
 }

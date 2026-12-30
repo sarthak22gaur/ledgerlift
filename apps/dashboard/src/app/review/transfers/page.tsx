@@ -2,6 +2,7 @@
 
 import { useSearchParams } from "next/navigation";
 import DataPage from "@/components/layout/data-page";
+import { useAccountLabels } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatDate } from "@/lib/date";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +28,7 @@ function ConfidenceBadge({ confidence }: { confidence: number }) {
 
 export default function TransfersPage() {
   const searchParams = useSearchParams();
+  const accountLabel = useAccountLabels();
 
   return (
     <DataPage<TransferReview> title="Transfers" path={`/api/review/transfers?${searchParams}`}>
@@ -179,8 +181,8 @@ export default function TransfersPage() {
                                     <TableCell className="font-mono tabular-nums font-medium">
                                       {formatCurrency(pair.amount)}
                                     </TableCell>
-                                    <TableCell>{fromAcct}</TableCell>
-                                    <TableCell>{toAcct}</TableCell>
+                                    <TableCell>{accountLabel(fromAcct)}</TableCell>
+                                    <TableCell>{accountLabel(toAcct)}</TableCell>
                                     <TableCell>
                                       {pair.is_internal_payment ? (
                                         <Badge variant="secondary">CC Payment</Badge>

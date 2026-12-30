@@ -741,7 +741,7 @@ def test_vault_fills_only_the_empty_tables_of_a_dashboard_database(vault: Path) 
     from ledgerlift.store import get_connection, init_db
 
     raw = sqlite3.connect(vault / "ledgerlift.sqlite")
-    raw.executescript(read_resource("schema.sql"))
+    raw.executescript(read_resource("resources/schema.v3.sql"))
     raw.execute("INSERT INTO category_overrides (id, pattern, category) VALUES ('mine', 'shop', 'Shopping')")
     raw.commit()
     raw.close()

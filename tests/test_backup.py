@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from ledgerlift.backup import BackupError
 from ledgerlift.cli import cli
 from ledgerlift.paths import Paths, resolve_paths
 from ledgerlift.store import get_connection, init_db
+from ledgerlift.writer_lock import writer_lock
 
 TABLES = ("source_files", "statements", "raw_transactions", "transactions", "merchant_rules",
           "category_rules", "merchant_overrides", "category_overrides", "accounts")
@@ -193,6 +195,41 @@ def test_failed_swap_puts_the_previous_ledger_back(paths: Paths, archive: Path, 
     assert not backup._marker(paths).exists()
 
 
+def test_a_failed_swap_survives_a_folder_made_in_between(paths: Paths, archive: Path, monkeypatch) -> None:
+    """Something recreates the empty ledger folder, and the new ledger can't be put there."""
+    before = contents(paths.db)
+    backup.prepare_restore(paths, archive)
+    real = Path.rename
+
+    def rename(self: Path, target: Path) -> Path:
+        if self == backup._incoming(paths):
+            (paths.db.parent / "raw").mkdir(parents=True, exist_ok=True)
+            raise PermissionError("folder in use")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with pytest.raises(BackupError, match="left as it was"):
+        backup.activate(paths)
+    assert contents(paths.db) == before
+
+
+def test_starting_does_not_disturb_a_swap_in_progress(paths: Paths, archive: Path, monkeypatch) -> None:
+    backup.prepare_restore(paths, archive)
+    real, outputs = Path.rename, []
+
+    def rename(self: Path, target: Path) -> Path:
+        if self == backup._incoming(paths) and not outputs:
+            with ThreadPoolExecutor() as pool:  # as another process would
+                outputs.append(pool.submit(CliRunner().invoke, cli, ["status"]).result())
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with writer_lock(paths.db):
+        backup.activate(paths)
+    assert outputs[0].exit_code == 1 and "already open" in outputs[0].output
+    assert contents(paths.db)["transactions"] and not backup._marker(paths).exists()
+
+
 def test_restore_is_refused_when_the_database_is_elsewhere(paths: Paths, archive: Path, monkeypatch, tmp_path) -> None:
     for name in ("LEDGERLIFT_VAULT", "LEDGERLIFT_DB"):
         with monkeypatch.context() as patch:
@@ -258,5 +295,5 @@ def test_manifest_records_versions_and_counts(archive: Path) -> None:
     with zipfile.ZipFile(archive) as zf:
         manifest = json.loads(zf.read("manifest.json"))
         assert "raw/chase/checking/2026/a é.pdf" in zf.namelist()
-    assert manifest["schema_version"] == 3
+    assert manifest["schema_version"] == 4
     assert manifest["counts"]["transactions"] == manifest["counts"]["raw files"] == 1

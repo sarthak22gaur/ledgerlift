@@ -12,12 +12,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { useAccountLabels } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
-import { formatInstitution, formatAccountName, formatAccountType } from "@/lib/display-names";
+import { formatInstitution, formatAccountType } from "@/lib/display-names";
 import type { AccountSummary } from "@/server/data/types";
 
 export default function AccountsPage() {
   const searchParams = useSearchParams();
+  const accountLabel = useAccountLabels();
 
   return (
     <DataPage<AccountSummary[]> title="Accounts" path={`/api/accounts?${searchParams}`}>
@@ -55,8 +57,8 @@ export default function AccountsPage() {
                         <TableCell className="font-medium">
                           {formatInstitution(acct.institution)}
                         </TableCell>
-                        <TableCell>
-                          {formatAccountName(acct.account_name)}
+                        <TableCell className="whitespace-normal break-words">
+                          {accountLabel(`${acct.institution}/${acct.account_name}`)}
                         </TableCell>
                         <TableCell>
                           <Badge variant="secondary">

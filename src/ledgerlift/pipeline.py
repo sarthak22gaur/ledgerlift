@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from ledgerlift.accounts import ensure_account, learn_numbers, statement_type_of
 from ledgerlift.exporters import (
     deduplicate_transactions,
     export_csv,
@@ -17,9 +18,10 @@ from ledgerlift.exporters import (
     sort_transactions,
 )
 from ledgerlift.hashing import hash_file
-from ledgerlift.models import CanonicalTransaction, ParseStatus
+from ledgerlift.linking import NeedsAnswers, save_statement, saved_statement
+from ledgerlift.models import CanonicalTransaction, ParsedStatement, ParseStatus
 from ledgerlift.normalize import normalize_statement
-from ledgerlift.parsers import get_parser
+from ledgerlift.parsers import STATEMENT_TYPES, get_parser
 from ledgerlift.parsers.base import ParseError
 from ledgerlift.paths import Paths
 from ledgerlift.validation import check_parsed_statement
@@ -215,42 +217,121 @@ def _needs_parsing(conn: sqlite3.Connection, file_hash: str, parser, force: bool
     existing = _store.get_source_file(conn, file_hash)
     if force or existing is None or existing["parse_status"] != ParseStatus.PARSED.value:
         return True
-    statement = conn.execute(
-        "SELECT parser_name, parser_version FROM statements WHERE source_file_hash = ?",
-        (file_hash,),
-    ).fetchone()
+    statement = saved_statement(conn, file_hash)
     return statement is None or (statement["parser_name"], statement["parser_version"]) != (parser.name, parser.version)
 
 
-def _preserve_transaction_ids(conn: sqlite3.Connection, file_hash: str, transactions: list[CanonicalTransaction]) -> None:
-    """Keep identities for unambiguously unchanged rows when extraction adds rows."""
-    old = _store.list_transactions(conn, source_file_hash=file_hash)
-    old_groups = defaultdict(list)
-    new_groups = defaultdict(list)
+@dataclass(frozen=True)
+class ReadStatement:
+    """A file that was read completely."""
 
-    def key(account, day, direction, amount, description):
-        return (account, day, direction, Decimal(str(amount)).quantize(Decimal("0.01")),
-                " ".join(description.casefold().split()))
+    parsed: ParsedStatement
+    transactions: list[CanonicalTransaction]  # one for each row of `parsed`
+    warnings: list[str]
 
-    for row in old:
-        old_groups[key(row["account_name"], row["transaction_date"], row["direction"], row["amount"], row["description_normalized"])].append(row)
-    for txn in transactions:
-        new_groups[key(txn.account_name, txn.transaction_date.isoformat(), txn.direction.value, txn.amount, txn.description_normalized)].append(txn)
-    preserved = set()
-    for identity, old_rows in old_groups.items():
-        new_rows = new_groups.get(identity, [])
-        if len(old_rows) == len(new_rows):
-            for old_row, txn in zip(old_rows, new_rows):
-                txn.transaction_id = old_row["transaction_id"]
-                preserved.add(txn.transaction_id)
-    old_ids = {row["transaction_id"] for row in old}
-    overridden = set()
-    for table in ("merchant_overrides", "category_overrides"):
-        overridden.update(row[0] for row in conn.execute(f"SELECT transaction_id FROM {table} WHERE transaction_id IS NOT NULL"))
-    if (old_ids & overridden) - preserved:
-        raise ParseError("Cannot safely preserve a transaction-specific override; review the changed statement before retrying")
-    if len({t.transaction_id for t in transactions}) != len(transactions):
-        raise ParseError("Replacement would produce duplicate transaction identities")
+    def for_account(self, account_name: str) -> ReadStatement:
+        """The same file, put into another account of the same kind."""
+        parsed = self.parsed.model_copy(
+            update={"metadata": self.parsed.metadata.model_copy(update={"account_name": account_name})}
+        )
+        return ReadStatement(parsed, normalize_statement(parsed), self.warnings)
+
+
+# What parsers say when they can't start, and what it means to the person who added the file.
+_PLAIN_REASONS = {
+    "Failed to extract text": "This PDF can't be opened. It may be damaged or protected with a password.",
+    "No text extracted": "This PDF has no text in it. It may be a scan or a photo.",
+    "Failed to read": "This file can't be read as text.",
+    "Missing expected columns": (
+        "Some columns are missing. Download the file again with all transaction details included."
+    ),
+    "No data rows": "This file has no transactions.",
+}
+
+
+def _plain_reason(error: ParseError) -> str:
+    text = str(error)
+    return next((plain for start, plain in _PLAIN_REASONS.items() if text.startswith(start)), text)
+
+
+def read_statement(
+    path: Path, file_hash: str, statement_type: str, institution: str, account_name: str
+) -> ReadStatement:
+    """Read a file for an account and check that nothing is missing. Raises ParseError."""
+    try:
+        parsed = get_parser(statement_type).parse(path, file_hash)
+    except ParseError as exc:
+        raise ParseError(_plain_reason(exc)) from exc
+    except Exception as exc:
+        raise ParseError(f"Something went wrong while reading this file: {exc}") from exc
+    # Parsers know the kind of account. Which one it is was decided when the file was added.
+    parsed.metadata.institution = institution
+    parsed.metadata.account_name = account_name
+    validation = check_parsed_statement(parsed)
+    if validation.errors:
+        raise ParseError("; ".join(validation.errors))
+    transactions = normalize_statement(parsed)
+    if len(transactions) != len(parsed.raw_transactions):
+        raise ParseError("Some transactions in this file couldn't be understood.")
+    return ReadStatement(parsed, transactions, list(dict.fromkeys(parsed.warnings + validation.warnings)))
+
+
+def _account_of(conn: sqlite3.Connection, file_hash: str, institution: str, account: str) -> tuple[str, str]:
+    """A saved file stays in its account, whichever folder it is in."""
+    file = _store.get_source_file(conn, file_hash)
+    if file is not None and saved_statement(conn, file_hash) is not None:
+        return file["institution"], file["account_name"]
+    return institution, account
+
+
+def save_file(
+    conn: sqlite3.Connection,
+    paths: Paths,
+    file_path: Path,
+    institution: str,
+    account: str,
+    answers: Mapping[str, str] | None = None,
+) -> ReadStatement:
+    """Read a file in the raw folder and save it.
+
+    Raises ParseError or NeedsAnswers if that isn't possible. The file then keeps what it had
+    before, and its record says why.
+    """
+    file_hash = hash_file(file_path)
+    _store.upsert_source_file(
+        conn, file_hash, file_path.relative_to(paths.raw).as_posix(), institution, account
+    )
+    institution, account = _account_of(conn, file_hash, institution, account)
+    try:
+        statement_type = statement_type_of(conn, institution, account)
+        if statement_type is None:
+            raise ParseError(f"No parser available for {institution}/{account}")
+        read = read_statement(file_path, file_hash, statement_type, institution, account)
+        with _store.transaction(conn):
+            ensure_account(conn, institution, account, statement_type)
+            found = read.parsed.metadata.account_number_last4
+            new = learn_numbers(
+                conn, institution, account, STATEMENT_TYPES[statement_type].numbers(file_path.name, found)
+            )
+            save_statement(conn, file_hash, read.parsed, read.transactions, _now_iso(), answers)
+        if new:
+            numbers = " and ".join(new)
+            logger.info("%s: its account number ends in %s, new for %s/%s", file_path.name, numbers, institution, account)
+        return read
+    except Exception as exc:
+        known = isinstance(exc, (ParseError, NeedsAnswers))
+        if not known:
+            logger.debug("Saving %s failed", file_path.name, exc_info=True)
+        message = str(exc) if known else f"Storage error: {exc}"
+        with conn:
+            conn.execute(
+                "UPDATE source_files SET institution = ?, account_name = ? WHERE file_hash = ?",
+                (institution, account, file_hash),
+            )
+        _store.mark_source_file_failed(conn, file_hash, message, _now_iso())
+        if known:
+            raise
+        raise ParseError(message) from exc
 
 
 def parse_file(
@@ -262,100 +343,25 @@ def parse_file(
     force: bool = False,
     warning_messages: list[str] | None = None,
 ) -> bool:
-    """Parse a single source file. Returns True if parsing succeeded."""
+    """Parse a single source file. Returns True if parsing succeeded.
+
+    `institution` and `account` say where a new file belongs.
+    """
     file_hash = hash_file(file_path)
-    relative_path = file_path.relative_to(paths.raw).as_posix()
-
-    _store.upsert_source_file(conn, file_hash, relative_path, institution, account)
-
-    try:
-        parser = get_parser(institution, account)
-    except ValueError as e:
-        logger.error("No parser available: %s", e)
-        _store.mark_source_file_failed(conn, file_hash, str(e), _now_iso())
-        return False
-    if not _needs_parsing(conn, file_hash, parser, force):
+    statement_type = statement_type_of(conn, *_account_of(conn, file_hash, institution, account))
+    if statement_type and not _needs_parsing(conn, file_hash, get_parser(statement_type), force):
         logger.info("Skipping already parsed file: %s", file_path.name)
         return True
-
     try:
-        parsed = parser.parse(file_path, file_hash)
-    except ParseError as e:
-        logger.error("Parse error for %s: %s", file_path.name, e)
-        _store.mark_source_file_failed(conn, file_hash, str(e), _now_iso())
+        read = save_file(conn, paths, file_path, institution, account)
+    except (ParseError, NeedsAnswers) as exc:
+        logger.error("Not saved: %s: %s", file_path.name, exc)
         return False
-    except Exception as e:
-        logger.error("Unexpected error parsing %s: %s", file_path.name, e)
-        _store.mark_source_file_failed(conn, file_hash, f"Unexpected: {e}", _now_iso())
-        return False
-
-    validation = check_parsed_statement(parsed)
-    for warning in list(dict.fromkeys(parsed.warnings + validation.warnings)):
+    for warning in read.warnings:
         logger.warning("Validation: %s — %s", file_path.name, warning)
-        if warning_messages is not None:
-            warning_messages.append(warning)
-    if validation.errors:
-        error = "; ".join(validation.errors)
-        logger.error("Incomplete parse: %s — %s", file_path.name, error)
-        _store.mark_source_file_failed(conn, file_hash, error, _now_iso())
-        return False
-    try:
-        normalized = normalize_statement(parsed)
-        if len(normalized) != len(parsed.raw_transactions):
-            raise ParseError("Normalization dropped extracted transactions")
-        _preserve_transaction_ids(conn, file_hash, normalized)
-    except Exception as e:
-        _store.mark_source_file_failed(conn, file_hash, str(e), _now_iso())
-        logger.error("Invalid replacement for %s: %s", file_path.name, e)
-        return False
-
-    import hashlib
-    stmt_id = hashlib.sha256(f"{file_hash}:{institution}:{account}".encode()).hexdigest()[:16]
-
-    meta = parsed.metadata
-    stmt_row = {
-        "id": stmt_id,
-        "source_file_hash": file_hash,
-        "institution": institution,
-        "account_name": account,
-        "account_type": meta.account_type,
-        "statement_start_date": meta.statement_start_date.isoformat() if meta.statement_start_date else None,
-        "statement_end_date": meta.statement_end_date.isoformat() if meta.statement_end_date else None,
-        "beginning_balance": float(meta.beginning_balance) if meta.beginning_balance is not None else None,
-        "ending_balance": float(meta.ending_balance) if meta.ending_balance is not None else None,
-        "total_credits": float(meta.total_credits) if meta.total_credits is not None else None,
-        "total_debits": float(meta.total_debits) if meta.total_debits is not None else None,
-        "parser_name": parsed.parser_name,
-        "parser_version": parsed.parser_version,
-    }
-
-    from ledgerlift.utils.money import parse_amount as _parse_amount  # noqa: PLC0415
-    raw_rows = []
-    for i, rt in enumerate(parsed.raw_transactions):
-        parsed_amt = _parse_amount(rt.amount_str) if rt.amount_str else None
-        raw_rows.append({
-            "statement_id": stmt_id,
-            "line_number": i,
-            "raw_text": rt.description,
-            "posted_date": None,
-            "transaction_date": rt.date_str,
-            "description": rt.description,
-            "amount": float(parsed_amt) if parsed_amt is not None else None,
-            "direction": rt.direction.value if rt.direction else None,
-            "category_raw": rt.section,
-            "reference_number": rt.reference_number,
-        })
-    txn_rows = [_txn_to_row(txn, file_hash, stmt_id) for txn in normalized]
-    try:
-        _store.replace_parsed_statement(conn, stmt_row, raw_rows, txn_rows, _now_iso())
-    except Exception as e:
-        logger.error("Could not replace parsed statement %s: %s", file_path.name, e)
-        _store.mark_source_file_failed(conn, file_hash, f"Storage error: {e}", _now_iso())
-        return False
-
-    logger.info(
-        "Successfully parsed %s: %d transactions", file_path.name, len(normalized)
-    )
+    if warning_messages is not None:
+        warning_messages.extend(read.warnings)
+    logger.info("Successfully parsed %s: %d transactions", file_path.name, len(read.transactions))
     return True
 
 
@@ -367,18 +373,19 @@ def parse_all(
     year: int | None = None,
     force: bool = False,
 ) -> dict[str, int]:
-    """Parse all source files that need parsing."""
+    """Parse all source files that need parsing. A file that fails doesn't stop the others."""
     paths.ensure_dirs()
-    files = discover_source_files(paths, institution, account, year)
+    files = []
+    for path, inst, acct, _ in discover_source_files(paths, year=year):
+        file_hash = hash_file(path)
+        inst, acct = _account_of(conn, file_hash, inst, acct)
+        if institution in (None, inst) and account in (None, acct):
+            files.append((path, file_hash, inst, acct))
     counts = {"parsed": 0, "skipped": 0, "failed": 0, "warnings": 0, "total": len(files)}
 
-    for file_path, inst, acct, yr in files:
-        file_hash = hash_file(file_path)
-        try:
-            parser = get_parser(inst, acct)
-        except ValueError:
-            parser = None
-        if parser is not None and not _needs_parsing(conn, file_hash, parser, force):
+    for file_path, file_hash, inst, acct in files:
+        statement_type = statement_type_of(conn, inst, acct)
+        if statement_type and not _needs_parsing(conn, file_hash, get_parser(statement_type), force):
             counts["skipped"] += 1
             continue
 

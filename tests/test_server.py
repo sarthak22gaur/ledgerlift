@@ -374,7 +374,9 @@ def test_an_unfinished_refresh_resumes_at_startup(shop: TestClient, paths, monke
     with closing(get_connection(paths.db)) as conn:
         assert not store.rules_pending(conn) and store.refresh_pending(conn)
     with TestClient(create_app(paths, PORT), base_url=OWN) as restarted:
-        assert _wait_until_idle(restarted) == {"refreshing": False, "refreshes": 1, "error": None}
+        assert _wait_until_idle(restarted) == {
+            "refreshing": False, "refreshes": 1, "error": None, "job": None, "jobs": 0,
+        }
     with closing(get_connection(paths.db)) as conn:
         assert not store.refresh_pending(conn)
 

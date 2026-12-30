@@ -97,7 +97,7 @@ def test_normalization_loss_blocks_replacement(import_context, paths):
     parser.result.raw_transactions[0].date_str = "not a date"
     assert not pipeline.parse_file(conn, paths, path, "chase", "checking")
     assert conn.execute("SELECT count(*) FROM transactions").fetchone()[0] == 0
-    assert "Normalization dropped" in conn.execute("SELECT parse_error FROM source_files").fetchone()[0]
+    assert "couldn't be understood" in conn.execute("SELECT parse_error FROM source_files").fetchone()[0]
 
 
 def test_storage_failure_rolls_back_all_replaced_rows(import_context, paths):
@@ -134,7 +134,7 @@ def test_extraction_errors_and_unexplained_empty_are_blocking():
 
 
 @pytest.mark.parametrize("command", [["parse"], ["run"], ["e2e"], ["e2e", "--force"]])
-def test_cli_stops_before_export_on_failed_parse(import_context, paths, monkeypatch, command):
+def test_cli_reports_a_failed_file_and_finishes_the_rest(import_context, paths, monkeypatch, command):
     conn, path, parser = import_context
     import ledgerlift.cli as cli_module
     from ledgerlift.cli import cli
@@ -144,8 +144,9 @@ def test_cli_stops_before_export_on_failed_parse(import_context, paths, monkeypa
     parser.result = statement(version="2", ending="999")
     monkeypatch.setattr(cli_module, "init_db", lambda **_: Path("unused.sqlite"))
     monkeypatch.setattr(cli_module, "get_connection", lambda _: conn)
-    monkeypatch.setattr(pipeline, "export", lambda *args, **kwargs: pytest.fail("Exports must remain unchanged"))
     result = CliRunner().invoke(cli, command)
     assert result.exit_code != 0
-    assert "exports were not updated" in result.output
+    assert "example.pdf" in result.output and "1 statement(s) could not be imported" in result.output
+    if command != ["parse"]:
+        assert "Exported 1 transactions" in result.output
     assert conn.execute("SELECT transaction_id FROM transactions").fetchone()[0] == old_id

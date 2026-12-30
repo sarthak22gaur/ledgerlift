@@ -76,13 +76,19 @@ def build_where(filters: FilterParams) -> Query:
         add("transaction_date <= ?", filters["endDate"])
     for key, column in (
         ("institutions", "institution"),
-        ("accounts", "account_name"),
         ("categories", "category_normalized"),
         ("merchants", "merchant_normalized"),
     ):
         values = filters.get(key)
         if values:
             add(f"{column} IN ({', '.join('?' for _ in values)})", *values)
+    if filters.get("accounts"):
+        # chase/credit is one account. Older links have credit, which means all with that name.
+        add(
+            f"(institution || '/' || account_name IN ({', '.join('?' for _ in filters['accounts'])}) "
+            f"OR account_name IN ({', '.join('?' for _ in filters['accounts'])}))",
+            *filters["accounts"], *filters["accounts"],
+        )
     if filters.get("direction"):
         add("direction = ?", filters["direction"])
     if filters.get("minAmount") is not None:

@@ -51,10 +51,10 @@ Nothing in `apps/dashboard` may read the database or the environment while it is
    - `name` -- institution identifier string
    - `version` -- parser version string
    - `parse()` -- accepts a file path and returns a `ParsedStatement`
-4. Register your parser in `src/ledgerlift/parsers/__init__.py` by adding it to `PARSER_REGISTRY`.
+4. Add a `StatementType` to `STATEMENT_TYPES` in `src/ledgerlift/parsers/__init__.py`. It names the parser and says how to recognize the bank's files: a pattern for their names, and patterns that all appear in their text. No other bank's statements may match them.
 5. Add the institution to `SUPPORTED_SOURCES` in `src/ledgerlift/config.py`.
-6. Add intake detection logic in `src/ledgerlift/intake.py` so the pipeline can auto-route files to your parser.
-7. Add tests in `tests/` covering your parser against sample statement data.
+6. Add the names to show for it in `apps/dashboard/src/lib/display-names.ts`.
+7. Add tests in `tests/` with made-up statements. `tests/statement_files.py` can write a PDF from text.
 
 ## Adding Merchant and Category Rules
 

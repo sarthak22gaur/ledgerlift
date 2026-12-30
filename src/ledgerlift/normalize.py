@@ -15,7 +15,7 @@ from ledgerlift.models import (
     RawTransaction,
     TransactionType,
 )
-from ledgerlift.utils.dates import parse_transaction_date
+from ledgerlift.utils.dates import date_in_statement, parse_transaction_date
 from ledgerlift.utils.money import parse_amount
 from ledgerlift.utils.text import normalize_description
 
@@ -84,10 +84,15 @@ def generate_transaction_id(
     return hashlib.sha256(components.encode()).hexdigest()[:16]
 
 
-def normalize_statement(
+def savings_account_name(account_name: str) -> str:
+    """Name the savings part of a SoFi account. The first account's part is just "savings"."""
+    return "savings" if account_name == "bank" else f"{account_name}-savings"
+
+
+def normalize_rows(
     parsed: ParsedStatement, statement_year: int | None = None
-) -> list[CanonicalTransaction]:
-    """Normalize all transactions from a parsed statement into canonical form."""
+) -> list[CanonicalTransaction | None]:
+    """Normalize each row of a parsed statement. A row that can't be understood gives None."""
     year = statement_year
     if year is None and parsed.metadata.statement_end_date:
         year = parsed.metadata.statement_end_date.year
@@ -98,16 +103,19 @@ def normalize_statement(
         year = datetime.now().year
 
     now = datetime.now()
+    return [
+        _normalize_transaction(raw_txn, parsed, year, now, sequence_in_statement)
+        for sequence_in_statement, raw_txn in enumerate(parsed.raw_transactions)
+    ]
+
+
+def normalize_statement(
+    parsed: ParsedStatement, statement_year: int | None = None
+) -> list[CanonicalTransaction]:
+    """Normalize all transactions from a parsed statement into canonical form."""
     canonical: list[CanonicalTransaction] = []
 
-    for sequence_in_statement, raw_txn in enumerate(parsed.raw_transactions):
-        txn = _normalize_transaction(
-            raw_txn,
-            parsed,
-            year,
-            now,
-            sequence_in_statement,
-        )
+    for raw_txn, txn in zip(parsed.raw_transactions, normalize_rows(parsed, statement_year)):
         if txn is not None:
             canonical.append(txn)
         else:
@@ -128,17 +136,10 @@ def _normalize_transaction(
     import_ts: datetime,
     sequence_in_statement: int,
 ) -> CanonicalTransaction | None:
-    txn_date = parse_transaction_date(raw.date_str, year)
+    end = parsed.metadata.statement_end_date
+    txn_date = date_in_statement(raw.date_str, end) if end else parse_transaction_date(raw.date_str, year)
     if txn_date is None:
         return None
-
-    # Handle year boundary: if statement spans a year boundary (e.g., Dec-Jan),
-    # transactions in a month before the end date's month need the prior year.
-    if parsed.metadata.statement_start_date and parsed.metadata.statement_end_date:
-        start = parsed.metadata.statement_start_date
-        end = parsed.metadata.statement_end_date
-        if start.year < end.year and txn_date.month >= start.month:
-            txn_date = txn_date.replace(year=start.year)
 
     amount = parse_amount(raw.amount_str)
     if amount is None:
@@ -159,7 +160,7 @@ def _normalize_transaction(
     account_name = parsed.metadata.account_name
     account_type = parsed.metadata.account_type
     if parsed.metadata.institution == "sofi" and raw.section == "savings":
-        account_name = "savings"
+        account_name = savings_account_name(account_name)
         account_type = "savings"
 
     txn_id = generate_transaction_id(

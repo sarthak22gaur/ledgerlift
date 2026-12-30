@@ -1,219 +1,54 @@
-"""Intake utility: copy statement files into the correct directory structure.
+"""Copy statement files from the drop folder into the raw folder, sorted by account.
 
-Tries to parse known filename patterns automatically. For CSVs like Amex,
-inspects file content to identify the institution. For unrecognized files,
-prompts the user for institution, account, and year.
-
-Files are COPIED (not moved) so the drop folder keeps an unsorted archive.
+This is how the CLI adds files. The app uses the same detection, but keeps files in its inbox
+until they are imported. Files are copied, not moved, so the drop folder keeps an archive.
 """
 
 from __future__ import annotations
 
-import csv
 import logging
-import re
+import os
 import shutil
 import sqlite3
+from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
+from ledgerlift import store
+from ledgerlift.accounts import Account, create_account, learn_numbers
 from ledgerlift.config import SUPPORTED_SOURCES
-from ledgerlift.paths import Paths
+from ledgerlift.detection import UNSUPPORTED, Covered, Detected, covered_by, detect, find_accounts, is_covered
+from ledgerlift.hashing import hash_file
+from ledgerlift.linking import is_export, saved_statement
+from ledgerlift.paths import Paths, free_path
+from ledgerlift.pipeline import discover_source_files
 
 logger = logging.getLogger(__name__)
-
-
-def load_account_map(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
-    """Load account last-4 digit mappings from the SQLite accounts table.
-
-    Returns a dict mapping last-4 digits to (institution, account_name).
-    Entries without a last4 are skipped (they exist only for lifecycle metadata).
-    """
-    rows = conn.execute(
-        "SELECT last4, institution, account_name FROM accounts WHERE last4 IS NOT NULL"
-    ).fetchall()
-    return {str(row["last4"]): (row["institution"], row["account_name"]) for row in rows}
-
-
-def load_account_lifecycle(
-    conn: sqlite3.Connection,
-) -> dict[tuple[str, str], dict[str, "date | None"]]:
-    """Return {(institution, account_name): {"opened_date": date|None, "closed_date": date|None}}.
-
-    Reads from the SQLite accounts table.
-    Only entries with at least one of opened_date/closed_date are included.
-    """
-    from datetime import date as _date
-
-    rows = conn.execute(
-        "SELECT institution, account_name, opened_date, closed_date FROM accounts"
-    ).fetchall()
-
-    out: dict[tuple[str, str], dict[str, _date | None]] = {}
-    for row in rows:
-        inst = row["institution"]
-        acct = row["account_name"]
-        if not inst or not acct:
-            continue
-        opened = row["opened_date"]
-        closed = row["closed_date"]
-        if opened is None and closed is None:
-            continue
-        out[(inst, acct)] = {
-            "opened_date": _date.fromisoformat(opened) if isinstance(opened, str) else opened,
-            "closed_date": _date.fromisoformat(closed) if isinstance(closed, str) else closed,
-        }
-    return out
-
-
-# Filename patterns for auto-resolution.
-FILENAME_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # Chase: YYYYMMDD-statements-LAST4-.pdf
-    (re.compile(r"^(\d{4})\d{4}-statements-(\d{4})-?\.pdf$", re.IGNORECASE), "chase_statement"),
-    # Capital One: Statement_MMYYYY_LAST4.pdf
-    (re.compile(r"^Statement_(\d{2})(\d{4})_(\d{4})\.pdf$", re.IGNORECASE), "capitalone_statement"),
-    # Wealthfront Green Dot: GREEN_DOT_STATEMENT_YYYY-MM_ACCT_...pdf
-    (re.compile(r"^GREEN_DOT_STATEMENT_(\d{4})-(\d{2})_", re.IGNORECASE), "wealthfront_greendot"),
-    # Wealthfront brokerage: STATEMENT_YYYY-MM_ACCT_...pdf (but NOT Statement_MMYYYY which is C1)
-    (re.compile(r"^STATEMENT_(\d{4})-(\d{2})_", re.IGNORECASE), "wealthfront_cash"),
-    # Deserve: Month_YYYY_STATEMENT.pdf (e.g., May_2025_STATEMENT.pdf)
-    (re.compile(r"^([A-Z][a-z]+)_(\d{4})_STATEMENT\.pdf$"), "deserve_credit"),
-]
-
-# Amex CSV expected columns
-AMEX_CSV_COLUMNS = {
-    "Date", "Description", "Amount", "Extended Details",
-    "Appears On Your Statement As", "Category",
-}
 
 
 @dataclass
 class IntakeResult:
     source: Path
-    destination: Path
-    institution: str
-    account: str
-    year: int
-    copied: bool
-    reason: str = ""
+    destination: Path | None = None  # set if the file was copied, or would be
+    reason: str = ""  # why it wasn't
+    unfinished: bool = False  # the ledger lacks it, and the user hasn't decided that
+    note: str = ""  # something to tell the user about a file that was copied
 
 
-def _auto_parse_filename(
-    filename: str, account_map: dict[str, tuple[str, str]]
-) -> tuple[str, str, int] | None:
-    """Try to auto-detect institution/account/year from a filename."""
-    for pattern, kind in FILENAME_PATTERNS:
-        m = pattern.match(filename)
-        if not m:
-            continue
-        if kind == "chase_statement":
-            year = int(m.group(1))
-            last4 = m.group(2)
-            mapping = account_map.get(last4)
-            if mapping:
-                return mapping[0], mapping[1], year
-            logger.warning("Unknown account last-4: %s in file %s", last4, filename)
-        elif kind == "capitalone_statement":
-            year = int(m.group(2))
-            last4 = m.group(3)
-            mapping = account_map.get(last4)
-            if mapping:
-                return mapping[0], mapping[1], year
-            logger.warning("Unknown account last-4: %s in file %s", last4, filename)
-        elif kind == "wealthfront_greendot":
-            year = int(m.group(1))
-            return "wealthfront", "cash_greendot", year
-        elif kind == "wealthfront_cash":
-            year = int(m.group(1))
-            return "wealthfront", "cash", year
-        elif kind == "deserve_credit":
-            year = int(m.group(2))
-            return "deserve", "credit", year
-    return None
+# The statements copied by intake that no command has read into the ledger yet, by account.
+Waiting = dict[tuple[str, str], list[Covered]]
 
 
-def _detect_amex_csv(path: Path) -> tuple[str, str, int] | None:
-    """Check if a CSV is an Amex activity export by inspecting its header and content.
-
-    Returns (institution, account, year) based on the latest transaction date,
-    or None if not an Amex CSV.
-    """
-    try:
-        with open(path, newline="", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            header = set(reader.fieldnames or [])
-            if not AMEX_CSV_COLUMNS.issubset(header):
-                return None
-
-            # Read dates to determine the year (use the latest date)
-            latest: datetime | None = None
-            for row in reader:
-                try:
-                    d = datetime.strptime(row["Date"].strip(), "%m/%d/%Y")
-                    if latest is None or d > latest:
-                        latest = d
-                except (ValueError, KeyError):
-                    continue
-
-            if latest is None:
-                return None
-
-            return "amex", "credit", latest.year
-    except Exception:
-        return None
-
-
-def _detect_sofi_pdf(path: Path) -> tuple[str, str, int] | None:
-    """Check if a PDF is a SoFi statement by inspecting its content.
-
-    Returns (institution, account, year) or None if not a SoFi PDF.
-    """
-    try:
-        from ledgerlift.utils.pdf import extract_text_pages
-
-        pages = extract_text_pages(path)
-        if not pages:
-            return None
-        first_page = pages[0]
-        if "SoFi Bank" not in first_page and "sofi.com" not in first_page:
-            return None
-
-        # Extract year from statement period
-        m = re.search(
-            r"Monthly Statement Period\s+\w+\s+\d+,\s+(\d{4})",
-            first_page,
-        )
-        if m:
-            year = int(m.group(1))
-            return "sofi", "bank", year
-        return None
-    except Exception:
-        return None
-
-
-def _auto_parse(
-    file_path: Path, account_map: dict[str, tuple[str, str]]
-) -> tuple[str, str, int] | None:
-    """Try to auto-detect institution/account/year from a file.
-
-    Checks filename patterns first, then content-based detection for CSVs
-    and PDFs with non-descriptive filenames (e.g., SoFi UUID filenames).
-    """
-    # Try filename-based detection
-    result = _auto_parse_filename(file_path.name, account_map)
-    if result:
-        return result
-
-    # Try content-based detection for CSVs
-    if file_path.suffix.lower() == ".csv":
-        return _detect_amex_csv(file_path)
-
-    # Try content-based detection for PDFs with UUID-like filenames
-    if file_path.suffix.lower() == ".pdf":
-        return _detect_sofi_pdf(file_path)
-
-    return None
+def _waiting(conn: sqlite3.Connection, paths: Paths) -> Waiting:
+    waiting: Waiting = defaultdict(list)
+    if not paths.raw.is_dir():
+        return waiting
+    for path, institution, account, _ in discover_source_files(paths):
+        if not is_export(path.name) and saved_statement(conn, file_hash := hash_file(path)) is None:
+            detected = detect(path, file_hash)
+            waiting[institution, account] += [covered_by(read, detected.numbers) for read in detected.reads.values()]
+    return waiting
 
 
 def _prompt_for_destination(filename: str) -> tuple[str, str, int] | None:
@@ -259,71 +94,81 @@ def _prompt_for_destination(filename: str) -> tuple[str, str, int] | None:
     return institution, account, year
 
 
-def plan_intake(
-    conn: sqlite3.Connection,
-    paths: Paths,
-    interactive: bool = True,
-) -> list[IntakeResult]:
-    """Scan the statements drop folder and determine where each file should go.
+def _prompt_for_account(filename: str, detected: Detected, possible: list[Account]) -> Account | str | None:
+    """Ask which account a file belongs to. A statement type means a new account of that type."""
+    import click
 
-    Picks up both PDFs and CSVs.
-    """
-    source_dir = paths.statements
-    if not source_dir.exists():
-        logger.warning("Statements directory does not exist: %s", source_dir)
-        return []
+    choices: list[Account | str] = [*possible, *detected.reads]
+    number = "".join(f" ••{number}" for number in detected.numbers)
+    click.echo(f"\n  Which account is {filename}{number}?")
+    for position, choice in enumerate(choices, 1):
+        name = choice.display_name or choice.id if isinstance(choice, Account) else f"A new account ({choice})"
+        click.echo(f"    {position}. {name}")
+    answer = click.prompt("    Number, or 0 to skip", type=click.IntRange(0, len(choices)), default=0)
+    return choices[answer - 1] if answer else None
 
-    account_map = load_account_map(conn)
-    results: list[IntakeResult] = []
-    # Collect all supported file types
-    files = sorted(
-        list(source_dir.glob("*.pdf")) + list(source_dir.glob("*.csv"))
-    )
 
-    for file_path in files:
-        parsed = _auto_parse(file_path, account_map)
+def _plan(
+    conn: sqlite3.Connection, paths: Paths, path: Path, interactive: bool, waiting: Waiting
+) -> IntakeResult:
+    import click
 
-        if parsed is None and interactive:
-            parsed = _prompt_for_destination(file_path.name)
+    file_hash, note = hash_file(path), ""
+    if store.get_source_file(conn, file_hash) is not None:
+        return IntakeResult(path, reason="Already in your ledger")
+    if store.was_removed(conn, file_hash):
+        if not (interactive and click.confirm(f"\n  You removed {path.name} from your ledger. Add it again?")):
+            return IntakeResult(path, reason="You removed this statement. To add it again, use the app")
 
-        if parsed is None:
-            results.append(IntakeResult(
-                source=file_path,
-                destination=file_path,
-                institution="",
-                account="",
-                year=0,
-                copied=False,
-                reason="Unrecognized file, skipped",
-            ))
-            continue
+    detected = detect(path, file_hash)
+    if not detected.reads:
+        if not interactive:
+            return IntakeResult(path, reason=detected.reason or UNSUPPORTED, unfinished=True)
+        if detected.supported:
+            click.echo(f"\n  {path.name}: {detected.reason}")
+        manual = _prompt_for_destination(path.name)
+        if manual is None:
+            return IntakeResult(path, reason="Unrecognized file, skipped")
+        institution, name, year = manual
+    else:
+        account, possible = find_accounts(conn, list(detected.reads), detected.numbers)
+        if account is None and (possible or len(detected.reads) > 1):
+            choice = _prompt_for_account(path.name, detected, possible) if interactive else None
+            if choice is None:
+                return IntakeResult(
+                    path,
+                    reason="It isn't clear which account this is. Add it in the app, or run `ledgerlift intake`",
+                    unfinished=not interactive,
+                )
+            account = choice if isinstance(choice, Account) else create_account(conn, choice, None, detected.numbers)
+        elif account is None:
+            account = create_account(conn, next(iter(detected.reads)), None, detected.numbers)
+        read = detected.reads[account.statement_type]
+        days = covered_by(read, detected.numbers)
+        if not is_export(path.name) and (
+            is_covered(conn, file_hash, *account.key, days)
+            or any(days.overlaps(other) for other in waiting[account.key])
+        ):
+            anyway = False
+            if interactive:
+                click.echo(f"\n  {path.name}: you already have a statement covering these dates.")
+                anyway = click.confirm("    Import it anyway?", default=False)
+            if not anyway:
+                return IntakeResult(
+                    path,
+                    reason="You already have a statement covering these dates. To add it too, use the app",
+                    unfinished=not interactive,
+                )
+        waiting[account.key].append(days)
+        if new := learn_numbers(conn, *account.key, detected.numbers):
+            note = f"its account number ends in {' and '.join(new)}, new for {account.display_name or account.id}"
+        institution, name = account.key
+        year = read.parsed.metadata.statement_end_date.year
 
-        institution, account, year = parsed
-        dest_dir = paths.raw / institution / account / str(year)
-        dest = dest_dir / file_path.name
-
-        if dest.exists():
-            results.append(IntakeResult(
-                source=file_path,
-                destination=dest,
-                institution=institution,
-                account=account,
-                year=year,
-                copied=False,
-                reason="Already exists at destination",
-            ))
-            continue
-
-        results.append(IntakeResult(
-            source=file_path,
-            destination=dest,
-            institution=institution,
-            account=account,
-            year=year,
-            copied=True,
-        ))
-
-    return results
+    destination = paths.raw / institution / name / str(year) / path.name
+    if destination.exists() and hash_file(destination) == file_hash:
+        return IntakeResult(path, reason="Already exists at destination")
+    return IntakeResult(path, free_path(destination.parent, destination.name), note=note)
 
 
 def run_intake(
@@ -332,22 +177,33 @@ def run_intake(
     dry_run: bool = False,
     interactive: bool = True,
 ) -> list[IntakeResult]:
-    """Copy statement files from the drop folder into the correct raw directory structure.
+    """Copy the files in the drop folder into the raw directory structure.
 
-    Files are copied (not moved) to keep an unsorted archive in the drop folder.
+    Each file is finished before the next, so stopping halfway leaves nothing behind that
+    lacks its account.
     """
-    results = plan_intake(conn, paths, interactive=interactive)
-
-    for result in results:
-        if not result.copied:
-            continue
-
-        if dry_run:
-            logger.info("Would copy: %s -> %s", result.source, result.destination)
-            continue
-
-        result.destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(str(result.source), str(result.destination))
-        logger.info("Copied: %s -> %s", result.source.name, result.destination)
-
+    if not paths.statements.exists():
+        logger.warning("Statements directory does not exist: %s", paths.statements)
+        return []
+    files = sorted(
+        path for path in paths.statements.iterdir()
+        if path.is_file() and path.suffix.lower() in (".pdf", ".csv")
+    )
+    results = []
+    waiting = _waiting(conn, paths) if files else defaultdict(list)
+    with store.transaction(conn, keep=False) if dry_run else nullcontext():
+        for path in files:
+            with nullcontext() if dry_run else store.transaction(conn):
+                result = _plan(conn, paths, path, interactive, waiting)
+            results.append(result)
+            if result.destination is None:
+                continue
+            if dry_run:
+                logger.info("Would copy: %s -> %s", path, result.destination)
+                continue
+            result.destination.parent.mkdir(parents=True, exist_ok=True)
+            partial = result.destination.with_name(result.destination.name + ".partial")
+            shutil.copy2(path, partial)
+            os.replace(partial, result.destination)
+            logger.info("Copied: %s -> %s", path.name, result.destination)
     return results

@@ -54,10 +54,15 @@ export type OverrideEntry = {
   subcategory?: string;
 };
 
-export type AccountMappingEntry = {
-  last4?: string;
-  institution: string;
-  account: string;
+/** Without `account`, a new one of that type is added. */
+export type AccountEntry = {
+  institution?: string;
+  account?: string;
+  statement_type?: string;
+  display_name?: string;
+  numbers: string[];
   opened_date?: string;
   closed_date?: string;
 };
+
+export type Account = AccountEntry & { id: string; institution: string; account: string; statements: number };

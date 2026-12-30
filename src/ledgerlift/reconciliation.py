@@ -14,12 +14,6 @@ TOLERANCE = Decimal("0.02")
 
 _CREDIT_CARD_TYPES = frozenset({"credit", "credit_card"})
 
-# Balances include internal sweeps we intentionally exclude from parsed transactions.
-_SKIP_RECONCILIATION = frozenset({
-    ("wealthfront", "cash_greendot"),
-    ("sofi", "bank"),  # SoFi PDFs mix checking+savings; metadata has checking balances only
-})
-
 
 @dataclass
 class ReconciliationResult:
@@ -47,12 +41,12 @@ def reconcile_statement(parsed: ParsedStatement) -> ReconciliationResult | None:
 
     Returns None if required balance data is missing.
     """
+    from ledgerlift.parsers import NO_BALANCE_CHECK
     from ledgerlift.utils.money import parse_amount
 
     meta = parsed.metadata
 
-    # Skip accounts where balances include sweeps we intentionally exclude
-    if (meta.institution, meta.account_name) in _SKIP_RECONCILIATION:
+    if parsed.parser_name in NO_BALANCE_CHECK:
         return None
 
     if meta.beginning_balance is None or meta.ending_balance is None:

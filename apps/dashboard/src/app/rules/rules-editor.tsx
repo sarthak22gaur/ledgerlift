@@ -32,7 +32,6 @@ import {
 import type {
   CategoryRuleEntry,
   OverrideEntry,
-  AccountMappingEntry,
   MerchantRuleWithSource,
   CategoryRuleWithSource,
 } from "@/lib/schemas";
@@ -42,7 +41,6 @@ export type RulesData = {
   categoryRules: CategoryRuleWithSource[];
   merchantOverrides: OverrideEntry[];
   categoryOverrides: OverrideEntry[];
-  accounts: AccountMappingEntry[];
   counterparties: string[];
 };
 
@@ -441,94 +439,6 @@ function OverridesTab({
   );
 }
 
-function AccountsTab({ accounts }: { accounts: AccountMappingEntry[] }) {
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">{accounts.length} mappings</p>
-        <CreateRuleDialog
-          mode={{ kind: "account-mapping" }}
-          trigger={
-            <Button><Plus className="h-4 w-4 mr-1" />New mapping</Button>
-          }
-        />
-      </div>
-      <div className="overflow-x-auto rounded-lg border">
-        <Table>
-          <TableHeader className="bg-muted/40">
-            <TableRow>
-              <TableHead className="w-[100px] font-semibold">Last 4</TableHead>
-              <TableHead className="font-semibold">Institution</TableHead>
-              <TableHead className="font-semibold">Account</TableHead>
-              <TableHead className="w-[140px] font-semibold">Opened</TableHead>
-              <TableHead className="w-[140px] font-semibold">Closed</TableHead>
-              <TableHead className="w-[100px]" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {accounts.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
-                  No account mappings yet. Click &ldquo;New mapping&rdquo; to add one.
-                </TableCell>
-              </TableRow>
-            )}
-            {accounts.map((acc) => {
-              const key = `${acc.institution}:${acc.account}:${acc.last4 ?? ""}`;
-              const deleteParams: Record<string, string> = {
-                institution: acc.institution,
-                account: acc.account,
-              };
-              if (acc.last4) deleteParams.last4 = acc.last4;
-              return (
-                <TableRow key={key} className="hover:bg-muted/30">
-                  <TableCell className="py-2.5 font-mono text-sm">{acc.last4 ?? "—"}</TableCell>
-                  <TableCell className="py-2.5 font-medium text-sm">{acc.institution}</TableCell>
-                  <TableCell className="py-2.5 text-sm">{acc.account}</TableCell>
-                  <TableCell className="py-2.5 text-sm text-muted-foreground">
-                    {acc.opened_date ?? "—"}
-                  </TableCell>
-                  <TableCell className="py-2.5 text-sm text-muted-foreground">
-                    {acc.closed_date ?? "—"}
-                  </TableCell>
-                  <TableCell className="py-2.5">
-                    <div className="flex items-center gap-1">
-                      <CreateRuleDialog
-                        mode={{ kind: "account-mapping", initial: acc }}
-                        trigger={
-                          <Button size="sm" variant="ghost" className="h-7 w-7 p-0">
-                            <Pencil className="h-3.5 w-3.5" />
-                            <span className="sr-only">Edit</span>
-                          </Button>
-                        }
-                      />
-                      <ConfirmDeleteDialog
-                        endpoint="/api/rules/accounts"
-                        params={deleteParams}
-                        title={`Delete account mapping "${acc.institution} / ${acc.account}"?`}
-                        trigger={
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 w-7 p-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span className="sr-only">Delete</span>
-                          </Button>
-                        }
-                      />
-                    </div>
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </div>
-    </div>
-  );
-}
-
 function CounterpartiesTab({ counterparties }: { counterparties: string[] }) {
   return (
     <div className="space-y-3">
@@ -591,7 +501,6 @@ export default function RulesEditor({
   categoryRules,
   merchantOverrides,
   categoryOverrides,
-  accounts,
   counterparties,
 }: RulesData) {
   return (
@@ -602,7 +511,6 @@ export default function RulesEditor({
             <TabsTrigger value="merchants">Merchants</TabsTrigger>
             <TabsTrigger value="categories">Categories</TabsTrigger>
             <TabsTrigger value="overrides">Overrides</TabsTrigger>
-            <TabsTrigger value="accounts">Account Mappings</TabsTrigger>
             <TabsTrigger value="counterparties">Counterparties</TabsTrigger>
           </TabsList>
         </div>
@@ -620,10 +528,6 @@ export default function RulesEditor({
             merchantOverrides={merchantOverrides}
             categoryOverrides={categoryOverrides}
           />
-        </TabsContent>
-
-        <TabsContent value="accounts" className="mt-4">
-          <AccountsTab accounts={accounts} />
         </TabsContent>
 
         <TabsContent value="counterparties" className="mt-4">

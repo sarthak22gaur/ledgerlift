@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import sqlite3
+from datetime import date
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -20,6 +21,9 @@ from pydantic import (
     model_validator,
 )
 
+from ledgerlift import accounts
+from ledgerlift.parsers import STATEMENT_TYPES
+from ledgerlift.services import NotPossible
 from ledgerlift.store import RULE_ORDER, mark_rules_changed
 
 Row = dict[str, Any]
@@ -114,12 +118,37 @@ class OverrideEntry(_Entry):
         return self
 
 
+def _iso_date(value: str) -> str:
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise ValueError("Dates look like 2025-01-31") from None
+
+
+IsoDate = Annotated[str, AfterValidator(_iso_date)]
+AccountNumber = Annotated[str, Field(pattern=r"^[0-9A-Za-z-]{1,8}$")]
+
+
 class AccountEntry(_Entry):
-    last4: str = None
-    institution: Text
-    account: Text
-    opened_date: str = None
-    closed_date: str = None
+    """An account as it should be from now on. Without `account`, a new one is added."""
+
+    institution: Text = None
+    account: Text = None
+    statement_type: str = None
+    display_name: str = None
+    numbers: list[AccountNumber] = []
+    opened_date: IsoDate = None
+    closed_date: IsoDate = None
+
+    @model_validator(mode="after")
+    def _names_an_account_or_a_type(self) -> AccountEntry:
+        if self.statement_type is not None and self.statement_type not in STATEMENT_TYPES:
+            raise ValueError("LedgerLift doesn't know this kind of statement")
+        if self.account is None and self.statement_type is None:
+            raise ValueError("Choose the bank and kind of account")
+        if self.account is not None and self.institution is None:
+            raise ValueError("institution is missing")
+        return self
 
 
 class CounterpartyEntry(_Entry):
@@ -360,32 +389,58 @@ def delete_category_override(conn: sqlite3.Connection, override_id: str) -> list
 
 
 def list_accounts(conn: sqlite3.Connection) -> list[Row]:
-    rows = conn.execute(
-        "SELECT last4, institution, account_name AS account, opened_date, closed_date "
-        "FROM accounts ORDER BY institution ASC, account_name ASC"
-    )
-    return [_present(dict(row)) for row in rows]
+    files = {
+        (row[0], row[1]): row[2]
+        for row in conn.execute(
+            "SELECT institution, account_name, COUNT(*) FROM source_files GROUP BY institution, account_name"
+        )
+    }
+    return [
+        {
+            **_present({
+                "statement_type": account.statement_type,
+                "display_name": account.display_name,
+                "opened_date": account.opened_date,
+                "closed_date": account.closed_date,
+            }),
+            "id": account.id,
+            "institution": account.institution,
+            "account": account.name,
+            "numbers": list(account.numbers),
+            "statements": files.get(account.key, 0),
+        }
+        for account in accounts.list_accounts(conn)
+    ]
 
 
 def save_account(conn: sqlite3.Connection, entry: AccountEntry) -> list[Row]:
-    _change(
-        conn,
-        "INSERT INTO accounts (last4, institution, account_name, opened_date, closed_date) "
-        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(institution, account_name, last4) DO UPDATE SET "
-        "opened_date = excluded.opened_date, closed_date = excluded.closed_date",
-        (entry.last4, entry.institution, entry.account, entry.opened_date, entry.closed_date),
-    )
+    numbers = tuple(dict.fromkeys(entry.numbers))
+    with conn:
+        institution, name = entry.institution, entry.account
+        if name is None:
+            created = accounts.create_account(conn, entry.statement_type, entry.display_name, numbers)
+            institution, name = created.key
+        known = accounts.find_account(conn, institution, name)
+        if known and entry.statement_type and known.statement_type not in (None, entry.statement_type):
+            raise NotPossible("The kind of an account can't be changed. Add another account instead.")
+        accounts.save_account(conn, accounts.Account(
+            institution, name, entry.statement_type,
+            (entry.display_name or "").strip() or (known.display_name if entry.account is None else None),
+            entry.opened_date, entry.closed_date, numbers,
+        ))
+        mark_rules_changed(conn)
     return list_accounts(conn)
 
 
-def delete_account(
-    conn: sqlite3.Connection, institution: str, account: str, last4: str | None = None
-) -> list[Row]:
-    _change(
-        conn,
-        "DELETE FROM accounts WHERE institution = ? AND account_name = ? AND last4 IS ?",
-        (institution, account, last4),
-    )
+def delete_account(conn: sqlite3.Connection, institution: str, account: str) -> list[Row]:
+    in_use = conn.execute(
+        "SELECT 1 FROM source_files WHERE institution = :i AND account_name = :a UNION ALL "
+        "SELECT 1 FROM transactions WHERE institution = :i AND account_name = :a LIMIT 1",
+        {"i": institution, "a": account},
+    ).fetchone()
+    if in_use:
+        raise NotPossible("This account has statements. Move them to another account or remove them first.")
+    _change(conn, "DELETE FROM accounts WHERE institution = ? AND account_name = ?", (institution, account))
     return list_accounts(conn)
 
 

@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from ledgerlift import store
+from ledgerlift import accounts, store
 
 _HEADER = (
     "# Exported from LedgerLift SQLite store.\n"
@@ -48,13 +48,12 @@ def export_rules(conn: sqlite3.Connection, folder: Path) -> dict[str, int]:
         }
         for r in store.list_category_rules(conn)
     ]
-    accounts = [_present(dict(row)) for row in conn.execute("SELECT * FROM accounts")]
     contents = {
         "merchants.yaml": (_HEADER, "rules", merchants),
         "categories.yaml": (_HEADER, "rules", categories),
         "merchant_overrides.yaml": ("", "overrides", store.list_merchant_overrides(conn)),
         "category_overrides.yaml": ("", "overrides", store.list_category_overrides(conn)),
-        "accounts.yaml": ("", "accounts", accounts),
+        "accounts.yaml": ("", "accounts", accounts.to_entries(conn)),
         "internal_counterparties.yaml": (
             "", "counterparties", store.list_internal_counterparties(conn),
         ),
@@ -114,26 +113,21 @@ def read_accounts(path: Path) -> list[dict[str, Any]]:
 
 
 def add_accounts(conn: sqlite3.Connection, entries: list[dict[str, Any]]) -> int:
-    """Add account mappings that aren't there yet. Returns how many were added."""
-
-    def text(entry: dict[str, Any], key: str) -> str | None:
-        return str(entry[key]) if entry.get(key) is not None else None
-
+    """Add the accounts and numbers that aren't there yet. Returns how many entries that were."""
+    known = {account.key: account for account in accounts.list_accounts(conn)}
+    new, seen = [], set()
+    for entry in entries:
+        institution, name, last4 = key = accounts.entry_key(entry)
+        account = known.get((institution, name))
+        if account is None or (last4 is not None and last4 not in account.numbers):
+            if last4 is None or key not in seen:  # every entry without a number can have dates
+                new.append(entry)
+            seen.add(key)
     with conn:
-        added = conn.executemany(
-            "INSERT OR IGNORE INTO accounts (last4, institution, account_name, opened_date, closed_date) "
-            "VALUES (?, ?, ?, ?, ?)",
-            [
-                (
-                    text(entry, "last4"),
-                    entry.get("institution", ""),
-                    entry.get("account_name") or entry.get("account", ""),
-                    text(entry, "opened_date"),
-                    text(entry, "closed_date"),
-                )
-                for entry in entries
-            ],
-        ).rowcount
-        if added:
+        accounts.save_entries(conn, [entry for entry in new if accounts.entry_key(entry)[:2] not in known])
+        for entry in new:
+            if accounts.entry_key(entry)[:2] in known:
+                accounts.add_number(conn, entry)
+        if new:
             store.mark_rules_changed(conn)
-    return added
+    return len(new)

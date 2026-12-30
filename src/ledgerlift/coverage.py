@@ -8,6 +8,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 
+from ledgerlift.accounts import list_accounts
+
 logger = logging.getLogger(__name__)
 
 
@@ -24,6 +26,10 @@ class AccountCoverage:
     closed_date: date | None = None
 
 
+def _day(value: str | None) -> date | None:
+    return date.fromisoformat(value) if value else None
+
+
 def analyze_coverage(conn: sqlite3.Connection, up_to: date | None = None) -> list[AccountCoverage]:
     """Analyze statement coverage for all accounts.
 
@@ -32,9 +38,10 @@ def analyze_coverage(conn: sqlite3.Connection, up_to: date | None = None) -> lis
     if up_to is None:
         up_to = date.today()
 
-    from ledgerlift.intake import load_account_lifecycle  # noqa: PLC0415
-
-    lifecycle = load_account_lifecycle(conn)
+    lifecycle = {
+        account.key: {"opened_date": _day(account.opened_date), "closed_date": _day(account.closed_date)}
+        for account in list_accounts(conn)
+    }
 
     stmt_rows = conn.execute(
         "SELECT institution, account_name, statement_start_date, statement_end_date "

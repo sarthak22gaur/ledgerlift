@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ledgerlift import migrations
+from ledgerlift.accounts import ensure_account
 
 _CREATED_AT = "2020-01-01T00:00:00+00:00"
 _OPENING_BALANCE = 2500.0
@@ -123,10 +124,12 @@ def _insert_statement(
         **parser,
         "imported_at": _CREATED_AT,
     }])
+    ensure_account(conn, account.institution, account.name)
     raw_rows, rows = [], []
     for line, (index, entry) in enumerate(items):
         description = entry.raw_description or entry.description
         direction = "credit" if entry.amount > 0 else "debit"
+        transaction_id = _digest(index, account, entry.day, entry.description)[:16]
         raw_rows.append({
             "statement_id": statement_id,
             "line_number": line,
@@ -135,9 +138,10 @@ def _insert_statement(
             "description": description,
             "amount": entry.amount,
             "direction": direction,
+            "transaction_id": transaction_id,
         })
         rows.append({
-            "transaction_id": _digest(index, account, entry.day, entry.description)[:16],
+            "transaction_id": transaction_id,
             "source_file_hash": file_hash,
             "statement_id": statement_id,
             **identity,

@@ -7,6 +7,7 @@ import sqlite3
 from datetime import date, datetime, timezone
 from typing import Any
 
+from ledgerlift.accounts import list_accounts
 from ledgerlift.services import monthly, queries, rules
 from ledgerlift.services.categorization import detect_categorization_review
 from ledgerlift.services.filters import FilterParams, without_dates
@@ -203,7 +204,11 @@ def date_range(conn: sqlite3.Connection, today: date | None = None) -> Row:
     return {"minDate": first or fallback, "maxDate": last or fallback}
 
 
-def filter_options(conn: sqlite3.Connection) -> dict[str, list[str]]:
+def filter_options(conn: sqlite3.Connection) -> dict[str, Any]:
+    """List what can be filtered by. An account's value is its institution and name.
+
+    `accountNames` has the names people gave their accounts.
+    """
     def distinct(column: str, extra: str = "") -> list[str]:
         return [
             row[0]
@@ -215,7 +220,10 @@ def filter_options(conn: sqlite3.Connection) -> dict[str, list[str]]:
 
     return {
         "institutions": distinct("institution"),
-        "accounts": distinct("account_name"),
+        "accounts": distinct("institution || '/' || account_name"),
+        "accountNames": {
+            account.id: account.display_name for account in list_accounts(conn) if account.display_name
+        },
         "categories": distinct("category_normalized", " AND category_normalized != 'Uncategorized'"),
         "merchants": distinct("merchant_normalized"),
     }

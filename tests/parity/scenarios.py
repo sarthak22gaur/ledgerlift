@@ -279,15 +279,6 @@ def _build_rules(db: Path) -> None:
                     (None, "NO ID", None, "Nameless", "Other", None),
                 ],
             )
-        conn.executemany(
-            "INSERT INTO accounts (last4, institution, account_name, opened_date, closed_date) "
-            "VALUES (?, ?, ?, ?, ?)",
-            [
-                ("0002", "chase", "credit", "2020-01-01", None),
-                ("0001", "chase", "checking", None, "2024-01-01"),
-                (None, "amex", "credit", None, None),
-            ],
-        )
         conn.executemany("INSERT INTO internal_counterparties (name) VALUES (?)", [("Wealthfront",), ("Ally",)])
         conn.execute("INSERT INTO pipeline_meta (key, value) VALUES ('enrichment_dirty', '0')")
 

@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS statements (
     total_debits        REAL,
     parser_name         TEXT NOT NULL,
     parser_version      TEXT NOT NULL,
-    imported_at         TEXT NOT NULL DEFAULT (datetime('now'))
+    imported_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    account_numbers     TEXT  -- the last four characters of each number in the file, with commas between
 );
 
 CREATE TABLE IF NOT EXISTS raw_transactions (
@@ -51,8 +52,16 @@ CREATE TABLE IF NOT EXISTS raw_transactions (
     amount          REAL,
     direction       TEXT,
     category_raw    TEXT,
-    reference_number TEXT
+    reference_number TEXT,
+    transaction_id  TEXT
 );
+
+-- Rows of several files can describe the same purchase. They then name one transaction.
+CREATE INDEX IF NOT EXISTS idx_raw_txn_transaction
+    ON raw_transactions(transaction_id);
+
+CREATE INDEX IF NOT EXISTS idx_raw_txn_statement
+    ON raw_transactions(statement_id);
 
 CREATE TABLE IF NOT EXISTS transactions (
     transaction_id                  TEXT PRIMARY KEY,
@@ -89,6 +98,9 @@ CREATE TABLE IF NOT EXISTS transactions (
     import_timestamp                TEXT NOT NULL,
     enriched_at                     TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_txn_source_file
+    ON transactions(source_file_hash);
 
 CREATE INDEX IF NOT EXISTS idx_txn_date
     ON transactions(transaction_date);
@@ -158,13 +170,38 @@ CREATE TABLE IF NOT EXISTS category_overrides (
 );
 
 CREATE TABLE IF NOT EXISTS accounts (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    last4        TEXT,
-    institution  TEXT NOT NULL,
-    account_name TEXT NOT NULL,
-    opened_date  TEXT,
-    closed_date  TEXT,
-    UNIQUE(institution, account_name, last4)
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    institution    TEXT NOT NULL,
+    account_name   TEXT NOT NULL,
+    statement_type TEXT,
+    display_name   TEXT,
+    opened_date    TEXT,
+    closed_date    TEXT,
+    UNIQUE(institution, account_name)
+);
+
+CREATE TABLE IF NOT EXISTS account_numbers (
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    last4       TEXT,  -- null for dates that were noted without a number
+    opened_date TEXT,
+    closed_date TEXT,
+    UNIQUE(account_id, last4)
+);
+
+-- Transactions that look alike, but that the user says are different purchases.
+CREATE TABLE IF NOT EXISTS different_transactions (
+    first_id  TEXT NOT NULL REFERENCES transactions(transaction_id) ON DELETE CASCADE,
+    second_id TEXT NOT NULL REFERENCES transactions(transaction_id) ON DELETE CASCADE,
+    PRIMARY KEY (first_id, second_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_different_second
+    ON different_transactions(second_id);
+
+-- Files the user removed. They don't come back unless the user adds them again.
+CREATE TABLE IF NOT EXISTS removed_files (
+    file_hash  TEXT PRIMARY KEY,
+    removed_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS internal_counterparties (

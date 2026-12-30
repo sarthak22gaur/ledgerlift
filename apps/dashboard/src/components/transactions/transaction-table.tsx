@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import type { Transaction } from "@/server/data/types";
 import { cn } from "@/lib/utils";
+import { useAccountLabels } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatDate } from "@/lib/date";
 import CategoryBadge from "@/components/ui/category-badge";
@@ -56,6 +57,7 @@ export default function TransactionTable({
 }: TransactionTableProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const accountLabel = useAccountLabels();
   const totalPages = Math.ceil(total / pageSize);
   const hasPrev = page > 1;
   const hasNext = page < totalPages;
@@ -143,8 +145,8 @@ export default function TransactionTable({
                 {txn.direction === "credit" ? "+" : "-"}
                 {formatCurrency(Math.abs(txn.amount))}
               </TableCell>
-              <TableCell className="text-muted-foreground">
-                {txn.account_name}
+              <TableCell className="whitespace-normal break-words text-muted-foreground">
+                {accountLabel(`${txn.institution}/${txn.account_name}`)}
               </TableCell>
               {actions && (
                 <TableCell>{actions(txn)}</TableCell>

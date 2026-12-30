@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 import yaml
@@ -23,9 +24,12 @@ if _checkout is not None:
 
 from ledgerlift import __version__
 from ledgerlift.config import LOG_DATE_FORMAT, LOG_FORMAT
-from ledgerlift.migrations import SchemaError
+from ledgerlift.migrations import SchemaError, needs_upgrade
 from ledgerlift.store import get_connection, init_db
 from ledgerlift.writer_lock import LedgerInUseError, writer_lock
+
+if TYPE_CHECKING:
+    from ledgerlift.intake import IntakeResult
 
 
 def setup_logging(paths: Paths, verbose: bool = False, quiet: bool = False) -> None:
@@ -63,10 +67,13 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool) -> None:
 
     Without a command, this opens the app in your browser.
     """
-    from ledgerlift.backup import recover
+    from ledgerlift.backup import recover_interrupted_swap
 
     paths = resolve_paths()
-    recover(paths)  # before setup_logging creates folders
+    try:
+        recover_interrupted_swap(paths)  # before setup_logging creates folders
+    except (LedgerInUseError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
     setup_logging(paths, verbose, quiet or ctx.invoked_subcommand in (None, "app"))
     ctx.obj = paths
     if ctx.invoked_subcommand is None:
@@ -108,11 +115,12 @@ def _reserve_ledger(paths: Paths) -> None:
 def _open_ledger(paths: Paths, write: bool = False) -> sqlite3.Connection:
     """Create or upgrade the database if needed, and connect to it.
 
-    Pass write=True in every command that changes the ledger's contents.
+    Pass write=True in every command that changes the ledger's contents. An upgrade changes the
+    whole ledger, so then every command needs it for itself.
     """
-    if write:
-        _reserve_ledger(paths)
     try:
+        if write or needs_upgrade(paths.db):
+            _reserve_ledger(paths)
         return get_connection(init_db(paths=paths))
     except (SchemaError, yaml.YAMLError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -246,7 +254,8 @@ def accounts_import(paths: Paths, path: Path | None) -> None:
 
     Reads a YAML file with a top-level `accounts:` list. Each entry should
     have institution and account fields, and optionally last4, opened_date,
-    and closed_date. Uses INSERT OR IGNORE so existing rows are not overwritten.
+    closed_date, statement_type and display_name. An account with several
+    numbers has one entry for each. Accounts that exist only gain numbers.
 
     PATH defaults to accounts.yaml in the rules folder.
     """
@@ -292,19 +301,24 @@ def scan(paths: Paths, institution: str | None, account: str | None, year: int |
 
 
 
-def _check_parse_results(conn: sqlite3.Connection, counts: dict[str, int]) -> None:
-    """Make incomplete imports visible before dependent stages publish results."""
+def _report_failures(conn: sqlite3.Connection, counts: dict[str, int]) -> None:
+    """Say which files could not be saved, and why."""
     if counts.get("warnings"):
         click.echo(f"  Advisory warnings: {counts['warnings']} (see validation messages above)")
-    if not counts["failed"]:
-        return
-    from ledgerlift.store import list_source_files
-    for source in list_source_files(conn, parse_status="failed"):
-        click.echo(f"  Failed: {source['relative_path']} — {source['parse_error']}", err=True)
-    raise click.ClickException(
-        f"{counts['failed']} statement(s) failed parsing or validation. "
-        "Previous saved data was retained; exports were not updated."
-    )
+    if counts["failed"]:
+        from ledgerlift.store import list_source_files
+
+        for source in list_source_files(conn, parse_status="failed"):
+            click.echo(f"  Failed: {source['relative_path']} — {source['parse_error']}", err=True)
+
+
+def _stop_if_unfinished(count: int) -> None:
+    """End with an error if any file needs attention. The others are saved by now."""
+    if count:
+        raise click.ClickException(
+            f"{count} statement(s) could not be imported. Anything saved from them earlier is unchanged, "
+            "and all other files are up to date."
+        )
 
 
 @cli.command()
@@ -328,7 +342,8 @@ def parse(
     click.echo(f"  Parsed:       {counts['parsed']}")
     click.echo(f"  Skipped:      {counts['skipped']}")
     click.echo(f"  Failed:       {counts['failed']}")
-    _check_parse_results(conn, counts)
+    _report_failures(conn, counts)
+    _stop_if_unfinished(counts["failed"])
 
 
 @cli.command(name="export")
@@ -486,20 +501,29 @@ def intake(paths: Paths, dry_run: bool, no_interactive: bool) -> None:
         click.echo(f"No files found in {paths.statements}")
         return
 
-    copied = [r for r in results if r.copied]
-    skipped = [r for r in results if not r.copied]
-
     prefix = "[DRY RUN] " if dry_run else ""
-
-    for r in copied:
-        rel = Path(r.institution) / r.account / str(r.year) / r.source.name
-        click.echo(f"  {prefix}{r.source.name} -> raw/{rel}")
-
-    for r in skipped:
-        click.echo(f"  SKIP {r.source.name}: {r.reason}")
-
+    copied = _show_intake(paths, results, prefix)
     click.echo()
-    click.echo(f"{prefix}Copied: {len(copied)}, Skipped: {len(skipped)}")
+    click.echo(f"{prefix}Copied: {copied}, Skipped: {len(results) - copied}")
+    _stop_if_unfinished(sum(r.unfinished for r in results))
+
+
+def _show_note(result: IntakeResult) -> None:
+    if result.note:
+        click.echo(f"  {result.source.name}: {result.note}")
+
+
+def _show_intake(paths: Paths, results: list[IntakeResult], prefix: str = "") -> int:
+    """List what happened to each file. Returns how many were copied."""
+    for r in results:
+        if r.destination is not None:
+            relative = r.destination.relative_to(paths.raw).as_posix()
+            click.echo(f"  {prefix}{r.source.name} -> raw/{relative}")
+            _show_note(r)
+    for r in results:
+        if r.destination is None:
+            click.echo(f"  SKIP {r.source.name}: {r.reason}")
+    return sum(r.destination is not None for r in results)
 
 
 @cli.command()
@@ -671,10 +695,11 @@ def adopt(paths: Paths, source: Path, yes: bool) -> None:
     _confirm_replacement(paths, new, yes)
 
 
-@cli.command()
-@click.pass_obj
-def run(paths: Paths) -> None:
-    """Run the full pipeline: scan -> parse -> enrich -> transfers -> export."""
+def _process(conn: sqlite3.Connection, paths: Paths, force: bool = False) -> int:
+    """Scan, parse, enrich, match transfers and export. Returns how many files failed.
+
+    A file that fails keeps what it had before, and the others are still brought up to date.
+    """
     from ledgerlift.pipeline import (
         enrich_all,
         export as do_export,
@@ -683,23 +708,22 @@ def run(paths: Paths) -> None:
         scan as do_scan,
     )
 
-    conn = _open_ledger(paths, write=True)
-
+    note = " (force)" if force else ""
     click.echo("Scanning...")
     scan_counts = do_scan(conn, paths)
     click.echo(f"  Found {scan_counts['total']} files ({scan_counts['new']} new)")
 
-    click.echo("Parsing...")
-    parse_counts = parse_all(conn, paths)
+    click.echo(f"Parsing...{note}")
+    parse_counts = parse_all(conn, paths, force=force)
     click.echo(
         f"  Parsed {parse_counts['parsed']}, "
         f"skipped {parse_counts['skipped']}, "
         f"failed {parse_counts['failed']}"
     )
-    _check_parse_results(conn, parse_counts)
+    _report_failures(conn, parse_counts)
 
-    click.echo("Enriching...")
-    enrich_counts = enrich_all(conn, paths)
+    click.echo(f"Enriching...{note}")
+    enrich_counts = enrich_all(conn, paths, force=force)
     click.echo(
         f"  Resolved {enrich_counts['resolved_merchants']}/{enrich_counts['total']} merchants, "
         f"{enrich_counts['resolved_categories']}/{enrich_counts['total']} categories"
@@ -712,7 +736,15 @@ def run(paths: Paths) -> None:
     click.echo("Exporting...")
     export_counts = do_export(conn, paths)
     click.echo(f"  Exported {export_counts['exported']} transactions")
+    return parse_counts["failed"]
 
+
+@cli.command()
+@click.pass_obj
+def run(paths: Paths) -> None:
+    """Run the full pipeline: scan -> parse -> enrich -> transfers -> export."""
+    failed = _process(_open_ledger(paths, write=True), paths)
+    _stop_if_unfinished(failed)
     click.echo("Done.")
 
 
@@ -727,13 +759,7 @@ def run(paths: Paths) -> None:
 def e2e(paths: Paths, force: bool) -> None:
     """Run the full end-to-end pipeline: intake -> scan -> parse -> enrich -> transfers -> export."""
     from ledgerlift.intake import run_intake
-    from ledgerlift.pipeline import (
-        enrich_all,
-        export as do_export,
-        parse_all,
-        run_transfer_matching,
-        scan as do_scan,
-    )
+    from ledgerlift.pipeline import discover_source_files
 
     conn = _open_ledger(paths, write=True)
 
@@ -741,44 +767,24 @@ def e2e(paths: Paths, force: bool) -> None:
         click.echo("Force reprocess: validating each replacement before saving...")
 
     click.echo("Intake...")
+    unfinished = 0
     if paths.statements.exists():
         results = run_intake(conn, paths, interactive=False)
-        copied = sum(1 for r in results if r.copied)
-        skipped = sum(1 for r in results if not r.copied)
-        click.echo(f"  Copied {copied}, skipped {skipped}")
+        for result in results:
+            _show_note(result)
+            if result.unfinished:
+                click.echo(f"  Not added: {result.source.name} — {result.reason}", err=True)
+        copied = sum(r.destination is not None for r in results)
+        unfinished = sum(r.unfinished for r in results)
+        click.echo(f"  Copied {copied}, skipped {len(results) - copied}")
     else:
         click.echo("  No statements directory, skipping")
 
-    click.echo("Scanning...")
-    scan_counts = do_scan(conn, paths)
-    click.echo(f"  Found {scan_counts['total']} files ({scan_counts['new']} new)")
-
-    if scan_counts["total"] == 0:
+    if discover_source_files(paths):
+        unfinished += _process(conn, paths, force)
+    else:
         click.echo(f"No source files found. Add PDFs/CSVs to {paths.raw} and re-run.")
+        _stop_if_unfinished(unfinished)
         return
-
-    click.echo("Parsing..." + (" (force)" if force else ""))
-    parse_counts = parse_all(conn, paths, force=force)
-    click.echo(
-        f"  Parsed {parse_counts['parsed']}, "
-        f"skipped {parse_counts['skipped']}, "
-        f"failed {parse_counts['failed']}"
-    )
-    _check_parse_results(conn, parse_counts)
-
-    click.echo("Enriching..." + (" (force)" if force else ""))
-    enrich_counts = enrich_all(conn, paths, force=force)
-    click.echo(
-        f"  Resolved {enrich_counts['resolved_merchants']}/{enrich_counts['total']} merchants, "
-        f"{enrich_counts['resolved_categories']}/{enrich_counts['total']} categories"
-    )
-
-    click.echo("Matching transfers...")
-    transfer_counts = run_transfer_matching(conn)
-    click.echo(f"  {transfer_counts['pairs']} transfer pairs matched")
-
-    click.echo("Exporting...")
-    export_counts = do_export(conn, paths)
-    click.echo(f"  Exported {export_counts['exported']} transactions")
-
+    _stop_if_unfinished(unfinished)
     click.echo("Done.")

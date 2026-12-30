@@ -22,7 +22,6 @@ import type {
   MerchantRuleEntry,
   CategoryRuleEntry,
   OverrideEntry,
-  AccountMappingEntry,
 } from "@/lib/schemas";
 import { postJson, refetchAll } from "@/lib/api";
 
@@ -31,7 +30,6 @@ export type CreateRuleMode =
   | { kind: "category-rule"; initial?: Partial<CategoryRuleEntry> }
   | { kind: "merchant-override"; initial?: Partial<OverrideEntry> }
   | { kind: "category-override"; initial?: Partial<OverrideEntry> }
-  | { kind: "account-mapping"; initial?: Partial<AccountMappingEntry> }
   | { kind: "counterparty"; initial?: { name?: string } };
 
 type Props = {
@@ -464,105 +462,6 @@ function OverrideForm({
   );
 }
 
-function AccountMappingForm({
-  initial,
-  onSubmit,
-  error,
-  loading,
-  onClose,
-}: {
-  initial?: Partial<AccountMappingEntry>;
-  onSubmit: (data: AccountMappingEntry) => void;
-  error: string | null;
-  loading: boolean;
-  onClose: () => void;
-}) {
-  const [institution, setInstitution] = useState(initial?.institution ?? "");
-  const [account, setAccount] = useState(initial?.account ?? "");
-  const [last4, setLast4] = useState(initial?.last4 ?? "");
-  const [openedDate, setOpenedDate] = useState(initial?.opened_date ?? "");
-  const [closedDate, setClosedDate] = useState(initial?.closed_date ?? "");
-
-  function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    onSubmit({
-      institution,
-      account,
-      ...(last4 ? { last4 } : {}),
-      ...(openedDate ? { opened_date: openedDate } : {}),
-      ...(closedDate ? { closed_date: closedDate } : {}),
-    });
-  }
-
-  return (
-    <form onSubmit={handleSubmit} className="space-y-3">
-      <div>
-        <Label htmlFor="acc_institution">Institution *</Label>
-        <Input
-          id="acc_institution"
-          value={institution}
-          onChange={(e) => setInstitution(e.target.value)}
-          placeholder="e.g. Chase"
-          required
-        />
-      </div>
-      <div>
-        <Label htmlFor="acc_account">Account name *</Label>
-        <Input
-          id="acc_account"
-          value={account}
-          onChange={(e) => setAccount(e.target.value)}
-          placeholder="e.g. Checking"
-          required
-        />
-      </div>
-      <div>
-        <Label htmlFor="acc_last4">Last 4 digits</Label>
-        <Input
-          id="acc_last4"
-          value={last4}
-          onChange={(e) => setLast4(e.target.value)}
-          placeholder="e.g. 1234"
-          maxLength={4}
-        />
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <div>
-          <Label htmlFor="acc_opened">Opened date</Label>
-          <Input
-            id="acc_opened"
-            type="date"
-            value={openedDate}
-            onChange={(e) => setOpenedDate(e.target.value)}
-          />
-        </div>
-        <div>
-          <Label htmlFor="acc_closed">Closed date</Label>
-          <Input
-            id="acc_closed"
-            type="date"
-            value={closedDate}
-            onChange={(e) => setClosedDate(e.target.value)}
-          />
-        </div>
-      </div>
-      {error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
-        </div>
-      )}
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={loading}>
-          {loading ? "Saving…" : "Save account"}
-        </Button>
-      </DialogFooter>
-    </form>
-  );
-}
-
 function CounterpartyForm({
   initial,
   onSubmit,
@@ -622,8 +521,6 @@ function dialogTitle(mode: CreateRuleMode): string {
       return "New merchant override";
     case "category-override":
       return "New category override";
-    case "account-mapping":
-      return "New account mapping";
     case "counterparty":
       return "New internal counterparty";
   }
@@ -639,8 +536,6 @@ function apiEndpoint(kind: CreateRuleMode["kind"]): string {
       return "/api/rules/merchant-overrides";
     case "category-override":
       return "/api/rules/category-overrides";
-    case "account-mapping":
-      return "/api/rules/accounts";
     case "counterparty":
       return "/api/rules/counterparties";
   }
@@ -713,15 +608,6 @@ export function CreateRuleDialog({ mode, trigger }: Props) {
         )}
         {mode.kind === "category-override" && (
           <OverrideForm
-            initial={mode.initial}
-            onSubmit={(data) => submitToApi(data)}
-            error={error}
-            loading={loading}
-            onClose={handleClose}
-          />
-        )}
-        {mode.kind === "account-mapping" && (
-          <AccountMappingForm
             initial={mode.initial}
             onSubmit={(data) => submitToApi(data)}
             error={error}

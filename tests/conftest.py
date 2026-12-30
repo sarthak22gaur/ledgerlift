@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import textwrap
+import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
+from starlette.testclient import TestClient
 
 # Importing the CLI loads the checkout's .env, which can name a real ledger. Variables that
 # are already set win, so blank them and import it once here, before any test runs.
@@ -15,6 +19,7 @@ for _name in ("LEDGERLIFT_HOME", "LEDGERLIFT_VAULT", "LEDGERLIFT_DB"):
 
 import ledgerlift.cli  # noqa: E402, F401
 from ledgerlift.paths import resolve_paths  # noqa: E402
+from ledgerlift.server.app import create_app  # noqa: E402
 from ledgerlift.store import get_connection, init_db  # noqa: E402
 
 
@@ -110,3 +115,76 @@ def sample_chase_pdf(tmp_path: Path, sample_chase_text: str) -> Path:
     text_path = tmp_path / "sample_statement.txt"
     text_path.write_text(sample_chase_text)
     return text_path
+
+
+PORT = 8437
+OWN = f"http://127.0.0.1:{PORT}"
+
+
+class App:
+    """The running app, used as the page uses it."""
+
+    def __init__(self, paths, client: TestClient) -> None:
+        self.paths, self.client = paths, client
+
+    def wait(self) -> dict:
+        deadline = time.monotonic() + 30
+        while True:
+            status = self.client.get("/api/status").json()
+            if not status["refreshing"] and status["job"] is None:
+                return status
+            assert time.monotonic() < deadline, status
+            time.sleep(0.01)
+
+    def upload(self, path: Path, name: str | None = None):
+        return self.client.post("/api/imports/files", params={"name": name or path.name}, content=path.read_bytes())
+
+    def add(self, *files: Path) -> dict[str, dict]:
+        for path in files:
+            response = self.upload(path)
+            assert response.status_code == 201, response.text
+        self.wait()
+        return self.items()
+
+    def items(self) -> dict[str, dict]:
+        return {item["name"]: item for item in self.client.get("/api/imports").json()["items"]}
+
+    def change(self, item: dict, **body) -> dict[str, dict]:
+        response = self.client.patch(f"/api/imports/{item['id']}", content=json.dumps(body))
+        assert response.status_code == 200, response.text
+        return self.items()
+
+    def start(self) -> dict[str, dict]:
+        assert self.client.post("/api/imports/start").status_code == 200
+        self.wait()
+        return self.items()
+
+    def statements(self) -> list[dict]:
+        return self.client.get("/api/statements").json()
+
+    def ledger(self) -> list[tuple]:
+        with closing(get_connection(self.paths.db)) as conn:
+            return [tuple(r) for r in conn.execute(
+                "SELECT account_name, transaction_date, description_normalized, amount, transaction_id "
+                "FROM transactions ORDER BY 1, 2, 3, 5"
+            )]
+
+
+@pytest.fixture
+def start_app(paths):
+    """Start the app over the same folders, as often as a test needs."""
+
+    def start() -> TestClient:
+        paths.db.parent.mkdir(parents=True, exist_ok=True)
+        init_db(paths=paths)  # only now, so that a test can prepare an older ledger first
+        return TestClient(create_app(paths, PORT), base_url=OWN, headers={"Origin": OWN})
+
+    return start
+
+
+@pytest.fixture
+def app(paths, start_app):
+    with start_app() as client:
+        app = App(paths, client)
+        app.wait()
+        yield app

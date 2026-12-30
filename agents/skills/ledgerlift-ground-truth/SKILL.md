@@ -9,10 +9,11 @@ LedgerLift turns personal PDF and CSV statements into a canonical ledger. The Py
 
 ## Entry points
 
-- `src/ledgerlift/cli.py` is the Click CLI. `pipeline.py` orchestrates scan, parse, enrichment, transfers, and export. `intake.py` handles statement intake and `coverage.py` reports statement coverage.
+- `src/ledgerlift/cli.py` is the Click CLI. `pipeline.py` orchestrates scan, parse, enrichment, transfers, and export. `intake.py` is the CLI's way to add files and `coverage.py` reports statement coverage.
 - `src/ledgerlift/parsers/` contains institution parsers. `models.py`, `normalize.py`, `validation.py`, and `reconciliation.py` define and check parsed and canonical records. Use `pipeline-patterns` for pipeline changes.
+- `src/ledgerlift/detection.py` finds out what a file is, `accounts.py` owns accounts, `overlaps.py` matches the rows of overlapping exports, and `linking.py` saves, moves and removes statements that share transactions. The app adds files through `services/imports.py` and manages saved ones through `services/statements.py`.
 - `src/ledgerlift/store.py` handles SQLite and vault YAML import/export. `schema.sql` is the DDL, `migrations.py` owns the schema version and upgrades, and `paths.py` resolves every location.
-- `src/ledgerlift/server/` is the app: `__init__.py` launches it, `app.py` has the API routes, `worker.py` re-enriches after rule edits, `ui.py` serves the built pages, and `addresses.py` checks `Host` and `Origin`. `src/ledgerlift/services/` holds the reads and rule edits behind the API.
+- `src/ledgerlift/server/` is the app: `__init__.py` launches it, `app.py` has the API routes, `worker.py` runs imports and re-enrichment one at a time, `ui.py` serves the built pages, and `addresses.py` checks `Host` and `Origin`. `src/ledgerlift/services/` holds the reads and rule edits behind the API.
 - `apps/dashboard/` uses Next.js 16, React 19, TypeScript, ECharts, shadcn/ui, and Tailwind 4. It is exported as static files, copied to `src/ledgerlift/ui/` (not in git) by `scripts/build_release.py`. Use `dashboard-patterns` for dashboard changes.
 - `scripts/` holds the release build and the installer. `tests/` holds the pytest suite. `agents/` holds the agent sources. `data/` holds runtime data and base rule seeds.
 
@@ -20,7 +21,9 @@ LedgerLift turns personal PDF and CSV statements into a canonical ledger. The Py
 
 - `resolve_paths()` picks the home folder from `LEDGERLIFT_HOME`, then `data/` in a checkout, then the per-user data folder. The DB is `LEDGERLIFT_DB`, then `LEDGERLIFT_VAULT/ledgerlift.sqlite`, then a file in the home folder.
 - One process may write at a time (`writer_lock.py`). The app holds the lock while it is open, so CLI commands that write refuse to run.
-- The vault holds the DB and rule YAMLs. SQLite owns live rules and account mappings. Rule reads honor user rows over base rows. Check import and export behavior in `store.py` before changing this contract.
+- Files added in the app wait in `Paths.inbox` until they are imported. Removed statements move to `Paths.removed` and are never deleted. `removed_files` keeps their hashes, so that a copy in the drop folder doesn't return by itself.
+- `account_numbers` keeps each number's own opening and closing dates, and `accounts.yaml` has one entry per number.
+- The vault holds the DB and rule YAMLs. SQLite owns live rules and accounts. Rule reads honor user rows over base rows. Check import and export behavior in `store.py` before changing this contract.
 - For schema changes, update `schema.sql`, add a migration step, and keep `CURRENT_SCHEMA_VERSION`, the services, and the dashboard's `types.ts` aligned.
 
 ## Commands

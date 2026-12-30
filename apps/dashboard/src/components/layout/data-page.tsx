@@ -1,8 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { Database, Unplug } from "lucide-react";
 import AppShell from "@/components/layout/app-shell";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { ApiError, refetchAll, useApi, useRefreshStatus, type FilterOptions } from "@/lib/api";
 
 function LoadError({ error }: { error: ApiError }) {
@@ -33,9 +34,9 @@ function NoData() {
       <Database className="mb-3 size-6 text-muted-foreground" />
       <h2 className="text-lg font-semibold">No data yet</h2>
       <p className="mt-2 max-w-md text-sm text-muted-foreground">
-        This ledger has no transactions. They appear here once statements have been imported. That
-        can&apos;t be done from this page yet; the README explains how.
+        Your transactions appear here once you have added your bank statements.
       </p>
+      <Link href="/statements" className={buttonVariants({ className: "mt-4" })}>Add statements</Link>
     </div>
   );
 }

@@ -21,11 +21,29 @@ Preserve explicit overrides. A fuzzy match's category is used only when nothing 
 - `match_transfer_pairs()` (`enrich/transfers.py`): considers flagged candidates across accounts with opposite directions, within 5 days and $0.01 by default. Scores by date distance, payment-flag agreement, and description similarity. Greedily matches eligible edges and writes a stable pair ID and a score-based confidence bucket.
 - `filter_net_transactions()`: excludes both rows of each pair ID with exactly two rows. Unpaired rows and incomplete groups pass through.
 
+## Accounts
+
+- `(institution, account_name)` identifies an account and never changes, because transaction IDs, rules and links depend on it. Show people `display_name`. A second account of the same kind gets a name such as `credit-1234`.
+- `statement_type` selects the parser and the balance check. Don't derive either from `account_name`.
+- For a file the ledger knows, the DB decides the account and statement ID. Its folder under `raw/` can be out of date after a move.
+
+## Files that share transactions (`overlaps.py`, `linking.py`)
+
+- Each file keeps all its rows in `raw_transactions`. `raw_transactions.transaction_id` links a row to its transaction, and rows of overlapping CSVs can share one. Count a file's rows there, not through `transactions.source_file_hash`.
+- `transactions.source_file_hash` and `statement_id` name the owner: the linked file with the latest end date. Before deleting or moving a file, hand over what others share. Deleting a `source_files` row cascades.
+- Matching never changes a transaction ID, so exact overrides keep working. An uncertain match becomes a question, and `NeedsAnswers` leaves the ledger as it was.
+- PDFs are never matched by row. One that covers more than a day of a saved statement is reported as an overlap, unless both have numbers and share none.
+- Two rows of one file are never the same purchase, and neither are two that the user called different (`different_transactions`). A reference counts from every file a transaction is in, not only from its owner.
+- Ledgers from before the comparison list the accounts to check in the `unchecked_accounts` meta value. A file whose rows aren't linked to transactions has to be read again before it is compared or moved.
+- A row's own year counts. Without one, `date_in_statement` picks the last year that doesn't put the row after the statement. An empty `statements.parser_version` marks a file saved with wrong years until it is read again, and comparisons use the right dates before that.
+- After changing `match` or `merge_repeats`, try many random histories against the true purchases, as `tests/test_overlaps.py` does with a few.
+- The preview runs the real import and undoes it. Keep one code path for both, or the counts shown before importing drift.
+
 ## Reconciliation (`reconciliation.py`)
 
 - Checking: `begin + credits − debits = ending`
 - Credit cards: `begin + debits − credits = ending`
-- Tolerance `0.02`. Integrated into `validation.py`.
+- Tolerance `0.02`. Integrated into `validation.py`, which also rejects a statement whose balances or totals show activity when no transactions were found.
 
 ## Models
 
@@ -38,6 +56,6 @@ The pipeline reads and writes SQLite directly. `store.py` owns the connection, s
 ## Conventions
 
 - pydantic v2 throughout; click commands defined in `cli.py` (`@cli.command()`); rule moves via the `rules` group (`import`, `export-yaml`).
-- Parsers are institution-specific under `parsers/` — add a new module per institution, register it via `config.py` `SUPPORTED_SOURCES`.
-- Pipeline stages run on a live connection: `run` = scan → parse → enrich → transfers → export; `e2e` prepends intake. `e2e --force` truncates derived state first.
+- Parsers are institution-specific under `parsers/` — add a new module per institution, describe it in `STATEMENT_TYPES` (`parsers/__init__.py`) and add it to `config.py` `SUPPORTED_SOURCES`.
+- Pipeline stages run on a live connection: `run` = scan → parse → enrich → transfers → export; `e2e` prepends intake. `e2e --force` reads every file again. A file that fails keeps its data, the rest still run, and the command ends with an error.
 - Use focused pytest cases for the affected stage. Run `python -m pytest tests/ -q` for changes to shared transaction, storage, or pipeline behavior.

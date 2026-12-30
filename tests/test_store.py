@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from ledgerlift.accounts import list_accounts
+from ledgerlift.migrations import CURRENT_SCHEMA_VERSION
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -71,14 +74,14 @@ def test_init_db_creates_all_tables(tmp_path: Path) -> None:
     )
 
 
-def test_init_db_sets_schema_version_3(tmp_path: Path) -> None:
+def test_init_db_sets_the_schema_version(tmp_path: Path) -> None:
     from ledgerlift.store import init_db, get_connection
 
     db_file = tmp_path / "test.sqlite"
     init_db(db_file)
 
     conn = get_connection(db_file)
-    assert _get_version(conn) == 3
+    assert _get_version(conn) == CURRENT_SCHEMA_VERSION
 
 
 def test_init_db_sets_pipeline_meta_defaults(tmp_path: Path) -> None:
@@ -111,7 +114,7 @@ def test_init_db_idempotent(tmp_path: Path) -> None:
     conn2 = get_connection(db_file)
     assert _get_meta(conn2, "enrichment_dirty") == "0"
     assert _get_meta(conn2, "sentinel") == "alive"
-    assert _get_version(conn2) == 3
+    assert _get_version(conn2) == CURRENT_SCHEMA_VERSION
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +222,7 @@ def test_reset_db_wipes_and_recreates(tmp_path: Path) -> None:
     conn2 = get_connection(db_file)
     assert _get_meta(conn2, "canary") is None, "canary row should not survive reset"
     assert EXPECTED_TABLES.issubset(_table_names(conn2))
-    assert _get_version(conn2) == 3
+    assert _get_version(conn2) == CURRENT_SCHEMA_VERSION
 
 
 # ---------------------------------------------------------------------------
@@ -302,18 +305,9 @@ def test_migrate_accounts_yaml_populates_table(
     init_db(db_file)
     conn = get_connection(db_file)
 
-    rows = conn.execute("SELECT last4, institution, account_name FROM accounts").fetchall()
-    assert len(rows) == 3
-
-    by_last4 = {r["last4"]: (r["institution"], r["account_name"]) for r in rows if r["last4"]}
-    assert by_last4["1234"] == ("chase", "checking")
-    assert by_last4["5678"] == ("capitalone", "credit")
-
-    # Entry without last4 should have institution + account_name set
-    no_last4 = [r for r in rows if r["last4"] is None]
-    assert len(no_last4) == 1
-    assert no_last4[0]["institution"] == "oldbank"
-    assert no_last4[0]["account_name"] == "savings"
+    assert {account.id: account.numbers for account in list_accounts(conn)} == {
+        "chase/checking": ("1234",), "capitalone/credit": ("5678",), "oldbank/savings": (),
+    }
 
 
 def test_migrate_accounts_yaml_idempotent(
@@ -371,7 +365,7 @@ def test_migrate_accounts_yaml_skipped_when_table_has_rows(
     # Manually clear and insert a single sentinel row to simulate "already populated"
     conn.execute("DELETE FROM accounts")
     conn.execute(
-        "INSERT INTO accounts (last4, institution, account_name) VALUES ('9999', 'mybank', 'checking')"
+        "INSERT INTO accounts (institution, account_name) VALUES ('mybank', 'checking')"
     )
     conn.commit()
 
@@ -434,7 +428,7 @@ def test_reset_derived_state_clears_only_derived_tables(tmp_path: Path) -> None:
     mr_before = conn.execute("SELECT COUNT(*) FROM merchant_rules").fetchone()[0]
     cr_before = conn.execute("SELECT COUNT(*) FROM category_rules").fetchone()[0]
     conn.execute(
-        "INSERT INTO accounts (last4, institution, account_name) VALUES ('1234', 'bank', 'checking')"
+        "INSERT INTO accounts (institution, account_name) VALUES ('bank', 'checking')"
     )
     conn.execute(
         "INSERT OR IGNORE INTO internal_counterparties (name) VALUES ('test-counterparty')"

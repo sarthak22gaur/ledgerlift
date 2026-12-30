@@ -1,4 +1,5 @@
 import useSWR, { mutate, type SWRConfiguration } from "swr";
+import { formatAccount } from "./display-names";
 
 export const NOT_RUNNING = "LedgerLift isn't running. Open Terminal and run `ledgerlift`.";
 
@@ -26,9 +27,9 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export function postJson<T>(path: string, body: unknown): Promise<T> {
+export function postJson<T>(path: string, body: unknown, method = "POST"): Promise<T> {
   return request<T>(path, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -44,12 +45,21 @@ export function refetchAll() {
   return mutate((key) => typeof key === "string" && key.startsWith("/api/"));
 }
 
-export type RefreshStatus = { refreshing: boolean; refreshes: number; error: string | null };
+/** Slow work the app does one after the other, such as checking files. */
+export type Job = { kind: string; done: number; total: number; name: string | null };
 
-/** Whether categories are being updated. Asks every second while they are. */
+export type RefreshStatus = {
+  refreshing: boolean;
+  refreshes: number;
+  error: string | null;
+  job?: Job | null;
+  jobs?: number; // how many have finished
+};
+
+/** What the app is doing in the background. Asks every second while there is something. */
 export function useRefreshStatus() {
   return useApi<RefreshStatus>("/api/status", {
-    refreshInterval: (status) => (status?.refreshing ? 1000 : 0),
+    refreshInterval: (status) => (status?.refreshing || status?.job ? 1000 : 0),
     dedupingInterval: 500, // the default would skip every other one of those requests
   });
 }
@@ -57,6 +67,13 @@ export function useRefreshStatus() {
 export type FilterOptions = {
   institutions: string[];
   categories: string[];
-  accounts: string[];
+  accounts: string[]; // institution/account
+  accountNames?: Record<string, string>; // what people called them
   merchants: string[];
 };
+
+/** Returns a function that says what to call an account, given as institution/account. */
+export function useAccountLabels(): (account: string) => string {
+  const names = useApi<FilterOptions>("/api/filter-options").data?.accountNames;
+  return (account) => names?.[account] ?? formatAccount(account);
+}

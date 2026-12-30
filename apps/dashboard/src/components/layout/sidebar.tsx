@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
   CalendarDays,
   ChartNoAxesCombined,
+  FileText,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Separator } from "@/components/ui/separator";
@@ -31,6 +32,7 @@ const mainNav: NavItem[] = [
   { label: "Calendar", href: "/calendar", icon: CalendarDays },
   { label: "Categories", href: "/categories", icon: Tags },
   { label: "Merchants", href: "/merchants", icon: Store },
+  { label: "Statements", href: "/statements", icon: FileText },
   { label: "Accounts", href: "/accounts", icon: Building2 },
   { label: "Rules", href: "/rules", icon: SlidersHorizontal },
 ];

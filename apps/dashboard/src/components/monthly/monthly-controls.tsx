@@ -12,6 +12,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useAccountLabels } from "@/lib/api";
 import { monthlyUrl, parseMonth, shiftMonth } from "@/lib/monthly";
 import type { FilterParams } from "@/server/data/types";
 
@@ -24,6 +25,7 @@ type MonthlyControlsProps = {
 
 export default function MonthlyControls({ month, filters, institutions, accounts }: MonthlyControlsProps) {
   const router = useRouter();
+  const accountLabel = useAccountLabels();
   const [pending, startTransition] = useTransition();
   function navigate(nextMonth: string, nextFilters = filters) {
     startTransition(() => router.push(monthlyUrl(nextMonth, nextFilters)));
@@ -63,7 +65,7 @@ export default function MonthlyControls({ month, filters, institutions, accounts
                   <DropdownMenuCheckboxItem key={option} checked={selected.includes(option)} onCheckedChange={(checked) => {
                     const next = checked ? [...selected, option] : selected.filter((value) => value !== option);
                     navigate(month, { ...filters, [key]: next.length ? next : undefined });
-                  }}>{option}</DropdownMenuCheckboxItem>
+                  }}>{key === "accounts" ? accountLabel(option) : option}</DropdownMenuCheckboxItem>
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>

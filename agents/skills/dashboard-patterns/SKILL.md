@@ -12,7 +12,7 @@ Conventions specific to `apps/dashboard/` (Next.js 16, React 19). For repo-wide 
 - The dashboard has no server of its own and never opens the database. Pages load JSON from the Python app through `DataPage` (`src/components/layout/data-page.tsx`) and the SWR hooks in `src/lib/api.ts`. `DataPage` handles loading, load failure, and an empty ledger, so a failure is never shown as missing data.
 - SQL is built in `src/ledgerlift/services/queries.py` and run by `reads.py`. Routes are in `src/ledgerlift/server/app.py`.
 - Response types live in `src/server/data/types.ts`. When a service returns a new field, add it there.
-- After a write, refetch with `refetchAll`. The app re-enriches in the background and `/api/status` reports it; `RefreshStatus` refetches when it finishes.
+- After a write, refetch with `refetchAll`. The app imports and re-enriches in the background and `/api/status` reports it; `RefreshStatus` refetches when a job or an update finishes.
 - Pages are built once and shipped to everyone. Nothing may read the environment or a database at build time, or load from another host at run time.
 
 ## Cashflow and spending attribution
@@ -27,10 +27,13 @@ These predicates are in `src/ledgerlift/services/queries.py`.
 
 Filters live in URL search params. `src/lib/filters.ts` parses them for the page, and `src/ledgerlift/services/filters.py` for the API. New filterable dimensions go through both, not per-component state.
 
+An account's filter value is `institution/account_name`. A bare `account_name` from an older link still works. Show accounts with `useAccountLabels`, never the raw value.
+
 ## Routes & Components
 
-- Routes: `src/app/` — `/`, `/transactions`, `/categories`, `/merchants`, `/accounts`, `/rules`, `/calendar`, `/monthly`, `/review/unresolved`, `/review/transfers`, `/review/categorization`.
+- Routes: `src/app/` — `/`, `/transactions`, `/categories`, `/merchants`, `/accounts`, `/statements`, `/statements/overlaps`, `/rules`, `/calendar`, `/monthly`, `/review/unresolved`, `/review/transfers`, `/review/categorization`.
 - Static export: no API routes, middleware, or server-side `searchParams`.
+- The Statements page (`src/components/statements/`) shows files waiting in the inbox and saved ones. The app decides what each file needs; the page shows its `state` and sends back answers (`src/lib/statements.ts`).
 - Charts use ECharts (`echarts-for-react`); UI uses shadcn/ui + Tailwind 4.
 
 ## Conventions

@@ -29,6 +29,8 @@ class Paths:
     logs: Path
     rules: Path
     backups: Path
+    inbox: Path  # files added in the app and not imported yet, each in a folder of its own
+    removed: Path
     vault: Path | None = None
     db_env_var: str | None = None  # the variable that placed the database, if any
     checkout: bool = False  # True for the data/ layout of a source checkout
@@ -45,6 +47,15 @@ class Paths:
                 (self.raw / institution / account).mkdir(parents=True, exist_ok=True)
         for folder in (self.exports, self.logs, self.rules, self.backups):
             folder.mkdir(parents=True, exist_ok=True)
+
+
+def free_path(folder: Path, name: str) -> Path:
+    """The path for a new file, numbered if the name is taken."""
+    path, number = folder / name, 2
+    while path.exists():
+        path = folder / f"{Path(name).stem} ({number}){Path(name).suffix}"
+        number += 1
+    return path
 
 
 def is_checkout(root: Path) -> bool:
@@ -81,13 +92,16 @@ def resolve_paths(
         db, raw = home / "state" / DB_NAME, home / "raw"
         # Under state/ so that safety copies stay ignored by git.
         statements, backups = home / "statements", home / "state" / "backups"
+        inbox, removed = home / "state" / "inbox", home / "state" / "removed"
     else:
         if home is None:
             from platformdirs import user_data_path  # noqa: PLC0415
 
             home = user_data_path("LedgerLift", appauthor=False)
         db, raw = home / "ledger" / DB_NAME, home / "ledger" / "raw"
+        # Files put here by hand lie directly in the folder, so the two uses don't mix.
         statements, backups = home / "inbox", home / "backups"
+        inbox, removed = home / "inbox", home / "removed"
 
     vault = from_env(VAULT_ENV_VAR)
     env_db = from_env(DB_ENV_VAR)
@@ -106,6 +120,8 @@ def resolve_paths(
         logs=home / "logs",
         rules=home / "rules",
         backups=backups,
+        inbox=inbox,
+        removed=removed,
         vault=vault,
         db_env_var=db_env_var,
         checkout=use_checkout,

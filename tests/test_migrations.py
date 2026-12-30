@@ -26,7 +26,11 @@ def digest(db: Path) -> str:
 def ledger(tmp_path: Path) -> Path:
     """A version 3 ledger with rows in every table that refers to another."""
     db = tmp_path / "ledger.sqlite"
-    init_db(db)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(read_resource("resources/schema.v3.sql"))
+        conn.execute("INSERT INTO schema_versions VALUES (3)")
+        conn.commit()
     with closing(get_connection(db)) as conn, conn:
         conn.execute(
             "INSERT INTO source_files (file_hash, relative_path, institution, account_name)"
@@ -139,7 +143,7 @@ def test_only_the_newest_automatic_copies_are_kept(ledger: Path, tmp_path: Path)
     assert (backups / "ledger-20250101T000000000000Z").exists()
 
 
-@pytest.mark.parametrize(("version", "message"), [(4, "newer LedgerLift"), (2, "no upgrade path"), (1, "no upgrade path")])
+@pytest.mark.parametrize(("version", "message"), [(5, "newer LedgerLift"), (2, "no upgrade path"), (1, "no upgrade path")])
 def test_unsupported_versions_are_refused_untouched(ledger: Path, version: int, message: str) -> None:
     with closing(sqlite3.connect(ledger)) as conn, conn:
         conn.execute("UPDATE schema_versions SET version = ?", (version,))
@@ -154,17 +158,17 @@ def test_unsupported_versions_are_refused_untouched(ledger: Path, version: int, 
 def test_unversioned_database_needs_the_exact_tables(tmp_path: Path) -> None:
     created_by_dashboard = tmp_path / "dashboard.sqlite"
     with closing(sqlite3.connect(created_by_dashboard)) as conn:
-        conn.executescript(read_resource("schema.sql"))
+        conn.executescript(read_resource("resources/schema.v3.sql"))
         conn.execute("INSERT INTO internal_counterparties VALUES ('Kept')")
         conn.commit()
     init_db(created_by_dashboard)
     assert rows(created_by_dashboard)["internal_counterparties"] == [("Kept",)]
     with closing(sqlite3.connect(created_by_dashboard)) as conn:
-        assert conn.execute("SELECT version FROM schema_versions").fetchall() == [(3,)]
+        assert conn.execute("SELECT version FROM schema_versions").fetchall() == [(4,)]
 
     changed = tmp_path / "changed.sqlite"
     with closing(sqlite3.connect(changed)) as conn:
-        conn.executescript(read_resource("schema.sql"))
+        conn.executescript(read_resource("resources/schema.v3.sql"))
         conn.execute("ALTER TABLE accounts ADD COLUMN surprise TEXT")
         conn.commit()
     before = digest(changed)

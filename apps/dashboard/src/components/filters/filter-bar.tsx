@@ -15,15 +15,18 @@ import {
   SelectItem,
   SelectValue,
 } from "@/components/ui/select";
+import { useAccountLabels } from "@/lib/api";
 import { getActiveFilterCount, parseFilters } from "@/lib/filters";
 
 type FilterBarProps = {
   institutions?: string[];
+  accounts?: string[];
   categories?: string[];
 };
 
 export default function FilterBar({
   institutions = [],
+  accounts = [],
   categories = [],
 }: FilterBarProps) {
   const searchParams = useSearchParams();
@@ -32,6 +35,8 @@ export default function FilterBar({
   const [, startTransition] = useTransition();
 
   const filters = parseFilters(searchParams);
+  const account = filters.accounts?.[0] ?? "";
+  const accountLabel = useAccountLabels();
   const activeCount = getActiveFilterCount(filters);
 
   const updateParam = useCallback(
@@ -107,6 +112,16 @@ export default function FilterBar({
         <SelectContent alignItemWithTrigger={false}>
           <SelectItem value="">All institutions</SelectItem>
           {institutions.map((i) => <SelectItem key={i} value={i}>{i}</SelectItem>)}
+        </SelectContent>
+      </Select>
+
+      <Select value={account} onValueChange={(v) => updateParam("accounts", v)}>
+        <SelectTrigger aria-label="Account" className="h-9 flex-1 lg:flex-none lg:w-auto text-sm">
+          <SelectValue>{(v: string) => (v ? accountLabel(v) : <span className="text-muted-foreground">Account</span>)}</SelectValue>
+        </SelectTrigger>
+        <SelectContent alignItemWithTrigger={false} className="w-auto">
+          <SelectItem value="">All accounts</SelectItem>
+          {[...new Set([...accounts, account])].filter(Boolean).map((a) => <SelectItem key={a} value={a}>{accountLabel(a)}</SelectItem>)}
         </SelectContent>
       </Select>
 

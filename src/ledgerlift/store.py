@@ -6,7 +6,8 @@ import logging
 import os
 import shutil
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from ledgerlift import migrations
+from ledgerlift import accounts, migrations
 from ledgerlift.migrations import CURRENT_SCHEMA_VERSION
 from ledgerlift.paths import DB_ENV_VAR, Paths, read_resource, resolve_paths
 
@@ -52,6 +53,22 @@ def _open_connection(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA synchronous=NORMAL")
     return conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection, keep: bool = True) -> Iterator[None]:
+    """Run several changes as one, seeing no one else's meanwhile.
+
+    With keep=False they are undone at the end, which shows what they would do.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT" if keep else "ROLLBACK")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 def close_connections() -> None:
@@ -221,30 +238,10 @@ def _migrate_accounts_yaml(conn: sqlite3.Connection, rules_dir: Path) -> None:
         )
         return
 
-    if not data or "accounts" not in data:
+    if not data or not data.get("accounts"):
         return
 
-    entries: list[dict[str, Any]] = list(data["accounts"])
-    if not entries:
-        return
-
-    rows = []
-    for entry in entries:
-        rows.append((
-            str(entry["last4"]) if entry.get("last4") is not None else None,
-            entry.get("institution", ""),
-            entry.get("account_name") or entry.get("account", ""),
-            str(entry["opened_date"]) if entry.get("opened_date") is not None else None,
-            str(entry["closed_date"]) if entry.get("closed_date") is not None else None,
-        ))
-
-    conn.executemany(
-        """
-        INSERT OR IGNORE INTO accounts (last4, institution, account_name, opened_date, closed_date)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        rows,
-    )
+    accounts.save_entries(conn, data["accounts"])
     conn.commit()
 
     migrated = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
@@ -392,27 +389,12 @@ def _import_accounts_yaml_from_path(conn: sqlite3.Connection, path: Path) -> int
     data = _load_yaml(path)
     if not data or "accounts" not in data:
         return 0
-    rows = []
-    seen = set()
-    for entry in data["accounts"] or []:
-        last4 = str(entry["last4"]) if entry.get("last4") is not None else None
-        key = (last4, entry.get("institution", ""), entry.get("account_name") or entry.get("account", ""))
-        if last4 is not None and key in seen:
-            logger.warning("%s lists %s/%s more than once; the last entry is used", path.name, *key[1:])
-        seen.add(key)
-        rows.append((
-            *key,
-            str(entry["opened_date"]) if entry.get("opened_date") is not None else None,
-            str(entry["closed_date"]) if entry.get("closed_date") is not None else None,
-        ))
-    # Accounts without a last4 never conflict, so each entry adds a row.
-    conn.executemany(
-        "INSERT INTO accounts (last4, institution, account_name, opened_date, closed_date) VALUES (?, ?, ?, ?, ?) "
-        "ON CONFLICT(institution, account_name, last4) DO UPDATE SET "
-        "opened_date=excluded.opened_date, closed_date=excluded.closed_date",
-        rows,
-    )
-    return sum(1 for row in rows if row[0] is None) + sum(1 for key in seen if key[0] is not None)
+    entries = data["accounts"] or []
+    distinct = accounts.distinct(entries)
+    if len(distinct) < len(entries):
+        logger.warning("%s lists an account number more than once; the last entry is used", path.name)
+    accounts.save_entries(conn, entries)
+    return len(distinct)
 
 
 def _import_counterparties_yaml(conn: sqlite3.Connection, path: Path) -> int:
@@ -429,15 +411,28 @@ def _import_counterparties_yaml(conn: sqlite3.Connection, path: Path) -> int:
     return cursor.rowcount  # names already present are not counted
 
 
-# File name -> (top-level key, statement clearing what the file replaces, importer).
+# Accounts that hold data stay, whether or not a file lists them.
+_CLEAR_ACCOUNTS = (
+    "DELETE FROM account_numbers",
+    "DELETE FROM accounts WHERE NOT EXISTS (SELECT 1 FROM source_files f WHERE "
+    "f.institution = accounts.institution AND f.account_name = accounts.account_name) "
+    "AND NOT EXISTS (SELECT 1 FROM transactions t WHERE "
+    "t.institution = accounts.institution AND t.account_name = accounts.account_name)",
+)
+
+# File name -> (top-level key, statements clearing what the file replaces, importer).
 RULE_FILES = {
-    "merchants.yaml": ("rules", "DELETE FROM merchant_rules WHERE source='user'", _import_merchants_yaml),
-    "categories.yaml": ("rules", "DELETE FROM category_rules WHERE source='user'", _import_categories_yaml),
-    "merchant_overrides.yaml": ("overrides", "DELETE FROM merchant_overrides", _import_merchant_overrides_yaml),
-    "category_overrides.yaml": ("overrides", "DELETE FROM category_overrides", _import_category_overrides_yaml),
-    "accounts.yaml": ("accounts", "DELETE FROM accounts", _import_accounts_yaml_from_path),
+    "merchants.yaml": ("rules", ("DELETE FROM merchant_rules WHERE source='user'",), _import_merchants_yaml),
+    "categories.yaml": ("rules", ("DELETE FROM category_rules WHERE source='user'",), _import_categories_yaml),
+    "merchant_overrides.yaml": (
+        "overrides", ("DELETE FROM merchant_overrides",), _import_merchant_overrides_yaml,
+    ),
+    "category_overrides.yaml": (
+        "overrides", ("DELETE FROM category_overrides",), _import_category_overrides_yaml,
+    ),
+    "accounts.yaml": ("accounts", _CLEAR_ACCOUNTS, _import_accounts_yaml_from_path),
     "internal_counterparties.yaml": (
-        "counterparties", "DELETE FROM internal_counterparties", _import_counterparties_yaml,
+        "counterparties", ("DELETE FROM internal_counterparties",), _import_counterparties_yaml,
     ),
 }
 
@@ -449,7 +444,7 @@ def import_rules_dir(conn: sqlite3.Connection, folder: Path) -> dict[str, int | 
     """
     counts: dict[str, int | None] = {}
     with conn:
-        for filename, (key, clear_sql, importer) in RULE_FILES.items():
+        for filename, (key, clearing, importer) in RULE_FILES.items():
             path = folder / filename
             if not path.exists():
                 counts[filename] = None
@@ -457,7 +452,8 @@ def import_rules_dir(conn: sqlite3.Connection, folder: Path) -> dict[str, int | 
             data = _load_yaml(path)
             if not isinstance(data, dict) or key not in data:
                 raise ValueError(f"{filename} has no top-level '{key}:' list")
-            conn.execute(clear_sql)
+            for statement in clearing:
+                conn.execute(statement)
             counts[filename] = importer(conn, path)
         if any(count is not None for count in counts.values()):
             mark_rules_changed(conn)
@@ -634,12 +630,7 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
     co_data: dict[str, Any] = {"overrides": [dict(r) for r in co_rows]}
     _write_yaml(out / "category_overrides.yaml", co_data)
 
-    acc_rows = conn.execute(
-        "SELECT last4, institution, account_name, opened_date, closed_date FROM accounts"
-    ).fetchall()
-    acc_data: dict[str, Any] = {
-        "accounts": [{k: v for k, v in dict(r).items() if v is not None} for r in acc_rows]
-    }
+    acc_data: dict[str, Any] = {"accounts": accounts.to_entries(conn)}
     _write_yaml(out / "accounts.yaml", acc_data)
 
     ic_names = [r[0] for r in conn.execute("SELECT name FROM internal_counterparties").fetchall()]
@@ -786,6 +777,11 @@ def get_source_file(
     ).fetchone()
 
 
+def was_removed(conn: sqlite3.Connection, file_hash: str) -> bool:
+    """Whether the user took this file out of the ledger, and hasn't added it again."""
+    return conn.execute("SELECT 1 FROM removed_files WHERE file_hash = ?", (file_hash,)).fetchone() is not None
+
+
 def list_source_files(
     conn: sqlite3.Connection,
     parse_status: str | None = None,
@@ -908,39 +904,6 @@ def upsert_statement(
         list(stmt.values()),
     )
     conn.commit()
-
-
-def replace_parsed_statement(
-    conn: sqlite3.Connection,
-    statement: dict[str, Any],
-    raw_rows: list[dict[str, Any]],
-    transaction_rows: list[dict[str, Any]],
-    now_iso: str,
-) -> None:
-    """Commit a validated statement and its derived records as one replacement."""
-    columns = list(statement)
-    placeholders = ", ".join("?" for _ in columns)
-    updates = ", ".join(f"{c} = excluded.{c}" for c in columns if c != "id")
-    with conn:
-        conn.execute(
-            f"INSERT INTO statements ({', '.join(columns)}) VALUES ({placeholders}) "
-            f"ON CONFLICT(id) DO UPDATE SET {updates}",
-            [statement[c] for c in columns],
-        )
-        conn.execute("DELETE FROM raw_transactions WHERE statement_id = ?", (statement["id"],))
-        conn.execute("DELETE FROM transactions WHERE source_file_hash = ?", (statement["source_file_hash"],))
-        for table, rows in (("raw_transactions", raw_rows), ("transactions", transaction_rows)):
-            if rows:
-                cols = list(rows[0])
-                conn.executemany(
-                    f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
-                    [[row[c] for c in cols] for row in rows],
-                )
-        conn.execute(
-            "UPDATE source_files SET parse_status = 'parsed', parsed_at = ?, "
-            "parse_error = NULL, enrich_status = 'pending' WHERE file_hash = ?",
-            (now_iso, statement["source_file_hash"]),
-        )
 
 
 def insert_raw_transactions(

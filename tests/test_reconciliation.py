@@ -18,6 +18,7 @@ def _make_parsed(
     account_type: str = "checking",
     institution: str = "chase",
     account_name: str = "checking",
+    parser_name: str = "test",
 ) -> ParsedStatement:
     return ParsedStatement(
         source_file_hash="abc123",
@@ -33,7 +34,7 @@ def _make_parsed(
         ),
         raw_transactions=transactions,
         extracted_text="",
-        parser_name="test",
+        parser_name=parser_name,
         parser_version="0.1.0",
     )
 
@@ -142,7 +143,8 @@ class TestReconcileStatement:
             ending=Decimal("9999.00"),
             transactions=txns,
             institution="wealthfront",
-            account_name="cash_greendot",
+            account_name="cash_greendot-1234",
+            parser_name="wealthfront_greendot_pdf",
         )
         assert reconcile_statement(parsed) is None
 

@@ -4,6 +4,7 @@ import KpiCard from "@/components/dashboard/kpi-card";
 import CategoryBadge from "@/components/ui/category-badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useAccountLabels } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { filtersToSearchParams } from "@/lib/filters";
 import { monthlyTransactionUrl, monthlyUrl, nonDateFilters } from "@/lib/monthly";
@@ -34,13 +35,14 @@ function PriorChange({ category }: { category: MonthlyCategory }) {
 }
 
 export function MonthlyScope({ data }: { data: MonthlyOverview }) {
+  const accountLabel = useAccountLabels();
   const labels: Record<string, string> = { institutions: "Institution", accounts: "Account", categories: "Category", merchants: "Merchant", direction: "Direction", minAmount: "Minimum amount", maxAmount: "Maximum amount", search: "Search", uncategorizedOnly: "Uncategorized only", transferCandidatesOnly: "Transfer candidates only" };
   const active = [...filtersToSearchParams(nonDateFilters(data.filters)).entries()];
   if (!active.length) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs" aria-label="Active monthly filters">
       <span className="font-medium text-muted-foreground">Filtered view</span>
-      {active.map(([key, value]) => <span key={key} className="max-w-full break-words rounded-md bg-muted px-2 py-1">{labels[key] ?? key}: {value}</span>)}
+      {active.map(([key, value]) => <span key={key} className="max-w-full break-words rounded-md bg-muted px-2 py-1">{labels[key] ?? key}: {key === "accounts" ? value.split(",").map(accountLabel).join(", ") : value}</span>)}
       <Link href={monthlyUrl(data.month, {})} className="rounded-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring">Clear filters</Link>
     </div>
   );

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -73,6 +74,27 @@ class ValidationResult:
     warnings: list[str] = field(default_factory=list)
 
 
+# Totals in a statement's summary, such as "Purchases +$350.00" and "Transactions $25.10".
+_STATED_TOTAL = re.compile(
+    r"^(?:Payments?(?:,| and)(?: Other)? Credits?(?: and Adjustments)?|Other Credits|Purchases|Transactions|"
+    r"Cash Advances|Balance Transfers|Fees(?: Charged)?|Interest Charged|Total .+ for this Period)"
+    r"\s*[-+]?\s*\$?([\d,]+\.\d{2})\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _shows_activity(parsed: ParsedStatement) -> bool:
+    """Say whether the balances or totals of a statement prove that it has transactions."""
+    meta = parsed.metadata
+    balances = (meta.beginning_balance, meta.ending_balance)
+    stated = [Decimal(total.replace(",", "")) for total in _STATED_TOTAL.findall(parsed.extracted_text)]
+    return (
+        (None not in balances and balances[0] != balances[1])
+        or any((meta.total_credits, meta.total_debits))
+        or any(stated)
+    )
+
+
 def check_parsed_statement(parsed: ParsedStatement) -> ValidationResult:
     """Separate incomplete extraction from advisory metadata warnings."""
     from ledgerlift.reconciliation import reconcile_statement
@@ -83,13 +105,15 @@ def check_parsed_statement(parsed: ParsedStatement) -> ValidationResult:
         "chase_checking_pdf", "wealthfront_cash_pdf", "wealthfront_greendot_pdf",
     }
     if not parsed.raw_transactions and strict_parser and not parsed.empty_statement:
-        errors.append("No transactions extracted without evidence of an empty statement")
+        errors.append("No transactions were found, and the statement doesn't say it is empty.")
+    elif not parsed.raw_transactions and _shows_activity(parsed):
+        errors.append("This statement shows activity, but no transactions could be read from it.")
     for i, txn in enumerate(parsed.raw_transactions):
         if not txn.date_str or not txn.description or not txn.amount_str:
-            errors.append(f"Transaction {i}: missing required fields")
+            errors.append(f"Transaction {i + 1} has no date, description or amount.")
     recon = reconcile_statement(parsed)
     if recon is not None and not recon.is_reconciled:
-        errors.append(f"Balance reconciliation failed: discrepancy={recon.discrepancy}")
+        errors.append(f"The balances don't add up: off by ${abs(recon.discrepancy):,.2f}")
     warnings = [w for w in warnings if not w.startswith("Balance reconciliation failed:")]
     return ValidationResult(errors=list(dict.fromkeys(errors)), warnings=warnings)
 

@@ -17,6 +17,7 @@ export default function TransactionsPage() {
         <div className="space-y-6">
           <TransactionsClient
             institutions={options.institutions}
+            accounts={options.accounts}
             categories={options.categories}
           />
           <TransactionsTable

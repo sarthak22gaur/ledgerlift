@@ -39,19 +39,14 @@ To update, close the app and run the same line again. `uv tool upgrade` doesn't 
 
 ### Add statements
 
-Statements are still added with commands. Close the app first (Ctrl+C in its Terminal window), because only one program can change the ledger at a time.
+Open **Statements** in the app and drop your PDF and CSV files on the page, or click **Choose files**. LedgerLift finds out which bank and account each file belongs to, checks its balances, and shows what it would add. Nothing is saved until you click **Import**.
 
-```bash
-# 1. Put your PDF and CSV statements in the inbox folder. On macOS:
-mkdir -p ~/Library/Application\ Support/LedgerLift/inbox
-open ~/Library/Application\ Support/LedgerLift/inbox
+It only asks when it can't be sure:
 
-# 2. Import them, then open the app again
-ledgerlift e2e
-ledgerlift
-```
+- **Which account is this?** You have an account of that kind already, but the file has another number or none.
+- **Are these the same purchase?** Two exports cover the same days, and a purchase in both looks slightly different.
 
-On Linux the folder is `~/.local/share/LedgerLift/inbox`. Chase files are recognized by the last four digits in their name, so add those under Rules → Account Mappings first.
+Files that can't be read say why and change nothing. You can close the app at any time; files you haven't imported yet are still there next time.
 
 ### Run from a checkout
 
@@ -66,11 +61,15 @@ python scripts/build_release.py --ui-only   # again after every update
 ledgerlift
 ```
 
-A checkout keeps its files in `data/`, so statements go in `data/statements/`. A `.env` file in the checkout can choose other locations; see `.env.example`.
+A checkout keeps its files in `data/`. A `.env` file in the checkout can choose other locations; see `.env.example`.
 
-## Usage
+## Commands
+
+Everything the app does with statements can also be done with commands. Close the app first (Ctrl+C in its Terminal window), because only one program can change the ledger at a time.
 
 ### Full pipeline
+
+Put your files in the drop folder: `data/statements/` in a checkout, or `inbox` in the LedgerLift folder of an installed copy.
 
 ```bash
 # End-to-end: intake → scan → parse → enrich → export
@@ -99,6 +98,10 @@ ledgerlift intake --dry-run
 ledgerlift intake --no-interactive
 ```
 
+Files that need an answer are listed and left out; add them in the app to answer. `run` and `e2e` finish all other files first, then end with an error if a statement couldn't be imported.
+
+`intake` and `e2e` name every file they leave out and end with an error, except for files that are already in your ledger or that you removed from it. If you stop `intake` halfway, the files it already sorted stay sorted.
+
 ### scan — Discover and register source files
 
 ```bash
@@ -119,6 +122,8 @@ ledgerlift parse --institution amex
 # Force reparse everything (even already-parsed files)
 ledgerlift parse --force
 ```
+
+A file that can't be read again keeps the data it had.
 
 ### enrich — Apply merchant and category rules
 
@@ -214,6 +219,26 @@ When you change a rule or a category, the app updates every affected transaction
 
 While the app is open, `ledgerlift` commands that change the ledger stop with a message. Commands that only read still work.
 
+### Statements and accounts
+
+For each imported file, the Statements page shows its period, its number of transactions and whether its balances match. The menu next to a file can:
+
+- **Change account** — move it to another account, or to a new one. Later files with the same number go there too.
+- **Read this file again** — for example after an update. If that fails, the earlier data stays.
+- **Remove** — take it out of the ledger. The file moves to the `removed` folder and is not deleted. A copy that is still in the drop folder is left out from then on. To bring the statement back, add the file in the app, or run `ledgerlift intake` and confirm it.
+
+The **Accounts** tab has the name, the numbers and the opening and closing dates of each account. An account can have several numbers, for example after a card was replaced, and you can have several accounts of the same kind.
+
+### Files that overlap
+
+Exports such as Amex CSVs often repeat days that an earlier one covers. Every purchase counts once, however many files it is in. When you remove one of those files, the purchases that are also in another one stay.
+
+PDF statements have fixed periods, so they are not compared purchase by purchase. If one covers the same days as a statement you already have, it is skipped unless you choose **Import anyway**. Moving a statement to such an account asks first. Statements of two different card numbers never overlap, even in the same account.
+
+Earlier versions didn't compare files. If your ledger has overlapping exports from then, the Statements page says so and lets you count each purchase once. It may ask you to read an old file again first.
+
+Earlier versions could also save dates with the wrong year in a file that crosses a new year. The Statements page names those files and has a button to read them again, and `ledgerlift run` does it by itself. Your own categories for these purchases are kept. The original file has to be there.
+
 ### Environment variables
 
 | Variable | Description |
@@ -242,6 +267,7 @@ A plain name means the default port; write `name:8443` for another one. **Anyone
 | Calendar | `/calendar` | Spending or net cashflow by year, month and day |
 | Categories | `/categories` | Category spending breakdown with chart and table |
 | Merchants | `/merchants` | Merchant spending ranked by total |
+| Statements | `/statements` | Add statements, see what is imported, and edit accounts |
 | Accounts | `/accounts` | Institution/account summaries with net flow |
 | Categorization | `/review/categorization` | Categorized transactions worth a second look |
 | Unresolved | `/review/unresolved` | Uncategorized transactions for review |
@@ -285,10 +311,10 @@ ledgerlift/
   scripts/                      # Release build and installer
   tests/                        # Python tests
   data/
-    statements/                 # Drop folder — put files here, run `intake`
+    statements/                 # Drop folder for the `intake` command
     raw/                        # Organized source files (auto-sorted by intake)
     exports/                    # Final canonical output (CSV + JSON)
-    state/                      # ledgerlift.sqlite — pipeline state + transactions + rules
+    state/                      # ledgerlift.sqlite, plus files added in the app (inbox/) or removed in it (removed/)
     rules/                      # Optional accounts.yaml / internal_counterparties.yaml, read when the ledger is created
     logs/
 ```
@@ -297,9 +323,9 @@ Everything the pipeline writes under `data/` is gitignored. Financial data stays
 
 An installed copy (not run from a checkout) keeps its files in the per-user data folder instead, such as `~/Library/Application Support/LedgerLift` on macOS. Set `LEDGERLIFT_HOME` to choose another folder.
 
-## Intake auto-detection
+## How files are recognized
 
-Files are automatically routed by filename pattern or content inspection:
+By their name, then by the text in them:
 
 | Pattern | Institution | Account |
 |---------|------------|---------|
@@ -308,10 +334,10 @@ Files are automatically routed by filename pattern or content inspection:
 | `GREEN_DOT_STATEMENT_YYYY-MM_...pdf` | Wealthfront | Cash (Green Dot) |
 | `STATEMENT_YYYY-MM_...pdf` | Wealthfront | Cash |
 | `Month_YYYY_STATEMENT.pdf` | Deserve | Credit |
-| `activity*.csv` (detected by column headers) | Amex | Credit |
-| UUID-named PDFs (detected by content) | SoFi | Bank |
+| Any CSV with Amex's column headers | Amex | Credit |
+| Any PDF with the bank's typical text | All banks with PDF statements | |
 
-The last-4 digits in filenames map to specific accounts stored in the SQLite database. Add your account mappings in the app under Rules → Account Mappings.
+The parser for that kind of statement then reads the file. The account number it finds, or the one in the file's name, decides which of your accounts the file belongs to.
 
 ## Enrichment
 
@@ -328,9 +354,9 @@ After parsing, the `enrich` step applies rules-based merchant normalization and 
 
 ### Rule storage
 
-Rules and account mappings live in the SQLite database (`data/state/ledgerlift.sqlite`), not in YAML files. The packaged `src/ledgerlift/resources/*.base.yaml` files are **seed data only** — they are read once at database initialization time and inserted into the rule tables with `source='base'`. Re-seeding is idempotent (INSERT OR IGNORE), so user edits survive re-runs.
+Rules and accounts live in the SQLite database (`data/state/ledgerlift.sqlite`), not in YAML files. The packaged `src/ledgerlift/resources/*.base.yaml` files are **seed data only** — they are read once at database initialization time and inserted into the rule tables with `source='base'`. Re-seeding is idempotent (INSERT OR IGNORE), so user edits survive re-runs.
 
-Account mappings (last-4 → institution/account routing for intake, and opened/closed lifecycle dates for coverage) are stored in the `accounts` table. Edit them in the app under Rules → Account Mappings, or bulk-import from a YAML file with `ledgerlift accounts import [PATH]`.
+Accounts, with their names, numbers and opening and closing dates, are in the `accounts` and `account_numbers` tables. Edit them in the app under Statements → Accounts, or import a YAML file with `ledgerlift accounts import [PATH]`.
 
 The preferred way to add or edit merchant/category rules is the app's Rules page. After editing them with SQL instead, run `ledgerlift enrich --force`.
 
@@ -369,7 +395,7 @@ Each canonical transaction contains:
 | `is_transfer_candidate` | Likely a transfer between accounts |
 | `transfer_pair_id` | Links matched transfer pairs across accounts |
 | `institution` | Source institution (chase, capitalone, amex, etc.) |
-| `account_name` | Account type (checking, credit, etc.) |
+| `account_name` | Account within the institution (`checking`, `credit`, or `credit-1234` for a second card) |
 
 ## Additive / Idempotent Behavior
 
@@ -386,9 +412,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for a detailed guide.
 1. Create a new parser module in `src/ledgerlift/parsers/`
 2. Subclass `BaseParser` from `ledgerlift.parsers.base`
 3. Implement `name`, `version`, and `parse()` methods
-4. Register it in `ledgerlift/parsers/__init__.py` `PARSER_REGISTRY`
+4. Describe the kind of statement in `STATEMENT_TYPES` in `ledgerlift/parsers/__init__.py`, including how to recognize it
 5. Add the institution/account to `config.py` `SUPPORTED_SOURCES`
-6. Add an account mapping in the app under Rules → Account Mappings (or `ledgerlift accounts import`) or add content-based detection in `intake.py`
 
 ### Parser types
 
@@ -413,8 +438,8 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup inst
 
 - Only text-based PDF extraction — scanned/image PDFs won't work
 - No OCR support yet
-- Deduplication is conservative (within same source file only)
-- Amex CSVs don't include card number, so all Amex CSVs map to a single account
+- Amex CSVs don't include the card number. With one Amex account they all go there; with several, LedgerLift asks
+- Without reference numbers, two identical purchases on the same day in two adjacent exports look like one. The app lists what it matched before you import
 
 ## Roadmap
 

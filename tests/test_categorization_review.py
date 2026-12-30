@@ -10,7 +10,7 @@ from ledgerlift.models import Direction, ParsedStatement, RawTransaction, Statem
 
 def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, paths, monkeypatch):
     _, conn = tmp_db
-    source = paths.raw / "demo" / "credit" / "2025" / "statement.pdf"
+    source = paths.raw / "chase" / "credit" / "2025" / "statement.pdf"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"synthetic review statement")
 
@@ -19,7 +19,7 @@ def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, paths, monk
             source_file_hash=file_hash,
             source_file_path=str(path),
             metadata=StatementMetadata(
-                institution="demo", account_name="credit", account_type="credit",
+                institution="chase", account_name="credit", account_type="credit",
                 statement_start_date=date(2025, 1, 1),
                 statement_end_date=date(2025, 1, 31),
             ),
@@ -40,7 +40,7 @@ def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, paths, monk
         "VALUES('demo_retailer', 100, 'contains', 'costco', 'Costco', 'Groceries', 'user')"
     )
     conn.commit()
-    assert pipeline.parse_file(conn, paths, source, "demo", "credit")
+    assert pipeline.parse_file(conn, paths, source, "chase", "credit")
     pipeline.enrich_all(conn, paths, force=True)
     original = conn.execute("SELECT * FROM transactions ORDER BY transaction_date").fetchall()
     assert [r["category_normalized"] for r in original] == ["Groceries"] * 3
@@ -69,7 +69,7 @@ def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, paths, monk
         assert store.get_meta(conn, "enrichment_dirty") == "0"
 
     assert_decisions()
-    assert pipeline.parse_file(conn, paths, source, "demo", "credit", force=True)
+    assert pipeline.parse_file(conn, paths, source, "chase", "credit", force=True)
     pipeline.enrich_all(conn, paths)
     assert_decisions()
     assert conn.execute("SELECT COUNT(*) FROM category_overrides").fetchone()[0] == 3

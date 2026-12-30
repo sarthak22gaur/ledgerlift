@@ -33,6 +33,7 @@ from ledgerlift.paths import (
     resolve_paths,
 )
 from ledgerlift.store import close_connections
+from ledgerlift.writer_lock import writer_lock
 
 MANIFEST_NAME = "manifest.json"
 BACKUP_FORMAT = 1
@@ -271,19 +272,32 @@ def activate(paths: Paths) -> Path | None:
     return previous
 
 
+def recover_interrupted_swap(paths: Paths) -> None:
+    """Settle a swap that a crash left half done. Raises LedgerInUseError while one is running."""
+    if _marker(paths).exists():
+        with writer_lock(paths.home / "ledger" / DB_NAME):
+            recover(paths)
+
+
 def recover(paths: Paths) -> None:
-    """Settle a swap that was interrupted. Call before anything creates folders."""
+    """Settle an interrupted swap while holding the ledger. Call before anything creates folders."""
     marker = _marker(paths)
     if not marker.exists():
         return
     name = json.loads(marker.read_text(encoding="utf-8"))["previous"]
     previous = paths.backups / name if name else None
     ledger, incoming = paths.home / "ledger", _incoming(paths)
-    if not ledger.exists():
+
+    def is_missing() -> bool:
+        if ledger.exists() and not _files_under(ledger):
+            shutil.rmtree(ledger)  # empty folders made meanwhile. The ledger itself was moved away
+        return not ledger.exists()
+
+    if is_missing():
         try:
             incoming.rename(ledger)
         except OSError:
-            if previous is not None and previous.exists():
+            if previous is not None and previous.exists() and is_missing():
                 previous.rename(ledger)
             elif incoming.exists():
                 raise
