@@ -5,21 +5,24 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from ledgerlift.accounts import accounts_by_id, only_person
-from ledgerlift.enrich.transfers import match_transfer_pairs
+from ledgerlift.accounts import Account, accounts_by_id, only_person
+from ledgerlift.enrich.transfers import Household, match_transfer_pairs, mentioned_people
 from ledgerlift.exporters import deduplicate_transactions
 from ledgerlift.models import CanonicalTransaction
 from ledgerlift.pipeline import _row_to_txn, transfer_household
 from ledgerlift.services import NotPossible
-from ledgerlift.services.queries import NOT_INTERNAL_FLOW, Scope
+from ledgerlift.services.queries import NOT_INTERNAL_FLOW, NOT_TRANSFER_PAIR, Scope
 from ledgerlift.store import list_transactions, mark_transfers_pending, transaction
 
 MAX_DAYS_APART = 5
+MAX_DAYS_BY_HAND = 60  # between two that the user puts together
 # How banks write a payment from one person to another.
 _BETWEEN_PEOPLE = ("zelle", "venmo", "cash app", "cashapp", "paypal", "transfer")
 
@@ -115,15 +118,71 @@ def _side(row: sqlite3.Row, known: dict) -> dict[str, Any]:
     }
 
 
+def other_side_choices(conn: sqlite3.Connection, transaction_id: str) -> list[dict[str, Any]]:
+    """What the user can choose as the other side of a transaction, by account and nearest first.
+
+    An account without any says why: "statement" if none covers that day, "taken" if what would
+    fit belongs to another transfer.
+    """
+    row = conn.execute(
+        f"SELECT account_id, amount, transaction_date FROM transactions WHERE transaction_id = ? AND {NOT_TRANSFER_PAIR}",
+        (transaction_id,),
+    ).fetchone()
+    if row is None:
+        raise NotPossible("This transaction changed meanwhile. Please look at the list again.")
+    known = accounts_by_id(conn)
+    confirmed = {key for pair in conn.execute(
+        "SELECT first_id, second_id FROM transfer_answers WHERE is_transfer"
+    ) for key in pair}
+    free: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    taken = set()
+    for other in conn.execute(
+        """
+        SELECT transaction_id, account_id, transaction_date, description_normalized, amount, transfer_pair_id
+        FROM transactions
+        WHERE account_id != :account AND amount * :amount < 0 AND ABS(ROUND(amount + :amount, 2)) <= 0.01
+          AND ABS(julianday(transaction_date) - julianday(:day)) <= :days
+        ORDER BY ABS(julianday(transaction_date) - julianday(:day)), transaction_date, transaction_id
+        """,
+        {"account": row["account_id"], "amount": row["amount"], "day": row["transaction_date"], "days": MAX_DAYS_BY_HAND},
+    ):
+        if other["transfer_pair_id"] or other["transaction_id"] in confirmed:
+            taken.add(other["account_id"])
+        else:
+            free[other["account_id"]].append(_side(other, known))
+    covered = {account_id for (account_id,) in conn.execute(
+        """
+        SELECT f.account_id FROM statements s JOIN source_files f ON f.file_hash = s.source_file_hash
+        WHERE COALESCE(s.statement_start_date, '') <= ? AND s.statement_end_date >= ?
+        """,
+        (row["transaction_date"], row["transaction_date"]),
+    )}
+
+    def reason(account: Account) -> str | None:
+        if free[account.id]:
+            return None
+        if account.id in taken:
+            return "taken"
+        return None if (account.savings_of or account.id) in covered else "statement"
+
+    return [
+        {"account": account.describe(), "payments": free[account.id], "reason": reason(account)}
+        for account in known.values() if account.id != row["account_id"]
+    ]
+
+
 def save_answers(conn: sqlite3.Connection, answers: TransferAnswers) -> None:
-    """Remember whether these are transfers, all or none. The next refresh matches by it."""
+    """Remember whether these are transfers, all or none. The next refresh matches by it.
+
+    A no also undoes a pair, whoever made it, and a later yes replaces it.
+    """
     with transaction(conn):
         used: set[str] = set()
         for answer in answers.transfers:
             pair = sorted((answer.first, answer.second))
             rows = conn.execute(
-                f"SELECT account_id, amount FROM transactions WHERE {NOT_INTERNAL_FLOW} "
-                "AND transaction_id IN (SELECT value FROM json_each(?))",
+                "SELECT account_id, amount, transaction_date, transfer_pair_id FROM transactions "
+                "WHERE transaction_id IN (SELECT value FROM json_each(?))",
                 (json.dumps(pair),),
             ).fetchall()
             taken = answers.is_transfer and (used & set(pair) or conn.execute(
@@ -131,15 +190,57 @@ def save_answers(conn: sqlite3.Connection, answers: TransferAnswers) -> None:
                 "AND (first_id IN (?, ?) OR second_id IN (?, ?)) AND NOT (first_id = ? AND second_id = ?)",
                 (*pair, *pair, *pair),
             ).fetchone())
-            if len(rows) != 2 or taken or not _are_opposite(*rows):
+            if len(rows) != 2 or taken or not _can_be_answered(*rows, answers.is_transfer):
                 raise NotPossible("These transactions changed meanwhile. Please look at the list again.")
             used |= set(pair)
             conn.execute(
                 "INSERT OR REPLACE INTO transfer_answers (first_id, second_id, is_transfer) VALUES (?, ?, ?)",
                 (*pair, answers.is_transfer),
             )
+            if not answers.is_transfer:  # so that both can be used again at once
+                conn.execute(
+                    "UPDATE transactions SET transfer_pair_id = NULL, transfer_match_confidence = NULL "
+                    "WHERE transaction_id IN (?, ?)", pair,
+                )
         mark_transfers_pending(conn)
 
 
-def _are_opposite(first: sqlite3.Row, second: sqlite3.Row) -> bool:
-    return first["account_id"] != second["account_id"] and round(first["amount"] + second["amount"], 2) == 0
+def _can_be_answered(first: sqlite3.Row, second: sqlite3.Row, is_transfer: bool) -> bool:
+    if (
+        first["account_id"] == second["account_id"]
+        or first["amount"] * second["amount"] >= 0
+        or abs(round(first["amount"] + second["amount"], 2)) > 0.01
+    ):
+        return False
+    pairs = {first["transfer_pair_id"], second["transfer_pair_id"]}
+    if not is_transfer:
+        return len(pairs) == 1  # with each other, or neither has one
+    days = date.fromisoformat(first["transaction_date"]) - date.fromisoformat(second["transaction_date"])
+    return pairs == {None} and abs(days.days) <= MAX_DAYS_BY_HAND
+
+
+@contextmanager
+def keeping_named_pairs(conn: sqlite3.Connection) -> Iterator[None]:
+    """Turn pairs that were matched by a person's name into the user's answers, if what follows
+    would undo them. For changes of whose an account is, within the caller's transaction."""
+    household = transfer_household(conn)
+    if not household.names:
+        yield
+        return
+    unpaired = {"transfer_pair_id": None, "transfer_match_confidence": None}
+    transactions = [_row_to_txn(row).model_copy(update=unpaired) for row in list_transactions(conn)]
+    named = mentioned_people(transactions, household)
+    before = {pair for pair in _matched(transactions, household) if named.keys() & set(pair)}
+    yield
+    conn.executemany(
+        "INSERT OR IGNORE INTO transfer_answers (first_id, second_id, is_transfer) VALUES (?, ?, 1)",
+        before - _matched(transactions, transfer_household(conn)),
+    )
+
+
+def _matched(transactions: list[CanonicalTransaction], household: Household) -> set[tuple[str, ...]]:
+    sides: dict[str, list[str]] = defaultdict(list)
+    for txn in match_transfer_pairs(transactions, household=household):
+        if txn.transfer_pair_id:
+            sides[txn.transfer_pair_id].append(txn.transaction_id)
+    return {tuple(sorted(pair)) for pair in sides.values()}

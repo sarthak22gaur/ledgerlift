@@ -21,6 +21,7 @@ Preserve explicit overrides. One for a single transaction goes before text patte
 - `match_transfer_pairs()` (`enrich/transfers.py`): considers flagged candidates across accounts with opposite directions, within 5 days and $0.01 by default. Scores by date distance, payment-flag agreement, and description similarity. Greedily matches eligible edges and writes a stable pair ID and a score-based confidence bucket.
 - Between accounts of different owners, a pair ranks as if it were a day further apart, and an unflagged payment can pair if it names the other account's owner (`Household`). The user's answers (`transfer_answers`) go before everything. With one person, none of this changes a result.
 - `possible_transfers()` (`services/transfers.py`) lists what only the user can confirm. Never pair on such a guess: it would hide a payment to an outsider.
+- `save_answers()` is the only way to pair or separate two transactions by hand. It checks both again, and a no also undoes a pair. Changes of owners run within `keeping_named_pairs()`, which saves the pairs that only a name held together.
 - `filter_net_transactions()`: excludes both rows of each pair ID with exactly two rows. Unpaired rows and incomplete groups pass through.
 
 ## Accounts

@@ -19,13 +19,15 @@ type AccountChoiceProps = {
   current?: NamedAccount;
   submitLabel: string;
   busy: boolean;
+  question?: string;
+  hint?: (account: NamedAccount) => string;
   same?: string; // what to call other files that can get the same answer
   onChoose: (account: ChosenAccount, sameForOthers: boolean) => void;
   onCancel?: () => void;
 };
 
 /** Pick one of the accounts, or name a new one. With several people, they are listed by whose they are. */
-export function AccountChoice({ accounts, newAccounts, current, submitLabel, busy, same, onChoose, onCancel }: AccountChoiceProps) {
+export function AccountChoice({ accounts, newAccounts, current, submitLabel, busy, question, hint, same, onChoose, onCancel }: AccountChoiceProps) {
   const id = useId();
   const people = usePeople();
   const several = people.length > 1;
@@ -48,7 +50,7 @@ export function AccountChoice({ accounts, newAccounts, current, submitLabel, bus
     }, sameForOthers);
   }
 
-  function option(value: string, label: string) {
+  function option(value: string, label: string, note?: string) {
     return (
       <label className="flex cursor-pointer items-center gap-2 text-sm">
         <input
@@ -58,7 +60,7 @@ export function AccountChoice({ accounts, newAccounts, current, submitLabel, bus
           checked={chosen === value}
           onChange={() => setSelected(value)}
         />
-        <span className="min-w-0 break-words">{label}</span>
+        <span className="min-w-0 break-words">{label}{note && <span className="text-muted-foreground"> · {note}</span>}</span>
       </label>
     );
   }
@@ -85,14 +87,14 @@ export function AccountChoice({ accounts, newAccounts, current, submitLabel, bus
       </div>
     );
   }
-  const existing = (account: NamedAccount) => <div key={account.id}>{option(String(account.id), account.name)}</div>;
+  const existing = (account: NamedAccount) => <div key={account.id}>{option(String(account.id), account.name, hint?.(account))}</div>;
   const owned = new Map(groupByOwner(people, accounts, (account) => account.ownerId).map((group) => [group.owner, group.items]));
 
   return (
     <form onSubmit={submit} className="space-y-3">
       <fieldset className="space-y-2" disabled={busy}>
-        <legend className="mb-2 text-sm font-medium">{several ? "Whose is this?" : "Which account is this?"}</legend>
-        {several ? [...people.map((person) => person.id), null].map((owner) => (
+        <legend className="mb-2 text-sm font-medium">{question ?? (several ? "Whose is this?" : "Which account is this?")}</legend>
+        {several ? [...people.map((person) => person.id), null].filter((owner) => newAccounts.length || owned.has(owner)).map((owner) => (
           <fieldset key={owner} className="space-y-2 border-l-2 pl-3">
             <legend className="float-left mb-1 w-full text-xs font-medium text-muted-foreground">{ownerName(people, owner)}</legend>
             <div className="clear-both space-y-2">

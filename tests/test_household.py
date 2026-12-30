@@ -477,3 +477,216 @@ def test_yes_to_all_never_uses_a_payment_twice(couple, tmp_path: Path) -> None:
     assert len(questions) == 2
     _answer(app, questions, True)
     assert len(_pairs(app)) == 2 and _questions(app) == []
+
+
+# --- Transfers put together and taken apart by hand -----------------------------
+
+
+class Texts:
+    """An open ledger whose transactions are named by their descriptions."""
+
+    def __init__(self, app: App) -> None:
+        self.app = app
+
+    def id(self, text: str) -> str:
+        with closing(get_connection(self.app.paths.db)) as conn:
+            [(key,)] = conn.execute("SELECT transaction_id FROM transactions WHERE description_raw = ?", (text,))
+            return key
+
+    def choices(self, text: str) -> dict[str, tuple[list[str], str | None]]:
+        rows = self.app.client.get("/api/review/transfers/choices", params={"transaction": self.id(text)}).json()
+        return {row["account"]["name"]: ([side["description"] for side in row["payments"]], row["reason"]) for row in rows}
+
+    def say(self, first: str, second: str, is_transfer: bool, status: int = 200) -> None:
+        sides = [{"from": {"transaction_id": self.id(first)}, "to": {"transaction_id": self.id(second)}}]
+        _answer(self.app, sides, is_transfer, status)
+
+    def money(self, **view) -> tuple[float, ...]:
+        metrics = self.app.client.get("/api/overview", params=view).json()["metrics"]
+        return tuple(round(metrics[key], 2) for key in ("totalIncome", "totalExpenses", "householdReceived", "householdSent"))
+
+    def refresh_all(self) -> None:
+        self.app.client.post("/api/rules/counterparties", content=json.dumps({"name": "Vanguard"}))
+        self.app.wait()
+
+
+def _entries(*rows: tuple[Account, int, float, str]) -> list[Entry]:
+    return [Entry(account, date(2026, 1, 1) + timedelta(days=day - 1), amount, text) for account, day, amount, text in rows]
+
+
+@pytest.fixture
+def open_ledger(paths, start_app):
+    clients = []
+
+    def start(people: list[str], entries: list[Entry]) -> tuple[Texts, dict[str, int]]:
+        owners = {account: owner if owner in (*people, None) else people[0] for account, owner in OWNERS.items()}
+        home = Household(paths, people, owners, entries)
+        client = start_app().__enter__()
+        clients.append(client)
+        texts = Texts(App(paths, client))
+        texts.refresh_all()
+        return texts, home.people
+
+    yield start
+    for client in clients:
+        client.__exit__(None, None, None)
+
+
+BY_HAND = [
+    (PAT, 1, -300, "RENT SHARE"), (PAT, 2, -80, "OWN MOVE"), (PAT, 3, -55, "GIFT"), (PAT, 4, -20, "LUNCH"),
+    (PAT_CARD, 12, 80, "OWN ARRIVAL"), (SAM, 30, 300.01, "FROM P"), (SAM, 45, 300, "FROM P LATER"),
+    (SAM, 75, 300, "FROM P TOO LATE"), (SAM, 5, -300, "SAME WAY"), (JOINT, 5, 55, "TOP UP"), (PAT, 6, 300, "SAME ACCOUNT"),
+]
+
+
+def test_a_transfer_can_be_put_together_by_hand(open_ledger) -> None:
+    texts, people = open_ledger(["Pat", "Sam"], _entries(*BY_HAND))
+    pat, sam = {"person": people["Pat"]}, {"person": people["Sam"]}
+    # A cent apart is close enough. The nearest comes first, and more than 60 days is too far.
+    assert texts.choices("RENT SHARE") == {
+        "SoFi Bank Account": (["FROM P", "FROM P LATER"], None), "Chase Credit Card": ([], None),
+        "Wealthfront Cash Account": ([], None),
+    }
+    assert texts.choices("LUNCH")["SoFi Bank Account"] == ([], None)
+    assert texts.choices("FROM P TOO LATE")["Chase Credit Card"] == ([], "statement")  # it has none for March
+
+    everyone, of_pat, of_sam = texts.money(), texts.money(**pat), texts.money(**sam)
+    texts.say("RENT SHARE", "FROM P LATER", True)
+    assert _pairs(texts.app) == {("FROM P LATER", "RENT SHARE")}
+    assert texts.money() == (everyone[0] - 300, everyone[1] - 300, 0, 0)
+    assert texts.money(**pat) == (of_pat[0], of_pat[1] - 300, 0, 300)
+    assert texts.money(**sam) == (of_sam[0] - 300, of_sam[1], 300, 0)
+
+    texts.say("GIFT", "TOP UP", True)  # with Shared
+    assert texts.money(person="shared")[2:] == (55, 0) and texts.money(**pat)[2:] == (0, 355)
+    before = texts.money(**pat)
+    texts.say("OWN MOVE", "OWN ARRIVAL", True)  # between one's own accounts, ten days apart
+    assert texts.money(**pat) == (before[0] - 80, before[1] - 80, 0, 355)
+
+    for first, second in (
+        ("LUNCH", "FROM P"), ("RENT SHARE", "FROM P"), ("SAME WAY", "OWN MOVE"), ("SAME ACCOUNT", "LUNCH"),
+        ("SAME WAY", "FROM P"), ("GIFT", "TOP UP"), ("SAME ACCOUNT", "FROM P"),
+    ):
+        texts.say(first, second, True, status=409)
+    assert texts.choices("SAME WAY")["Chase Checking"] == (["SAME ACCOUNT"], None)
+    texts.refresh_all()
+    assert len(_pairs(texts.app)) == 3
+    assert texts.app.client.get(
+        "/api/review/transfers/choices", params={"transaction": texts.id("GIFT")}
+    ).status_code == 409
+
+
+def test_a_transfer_too_far_apart_is_refused(open_ledger) -> None:
+    texts, _ = open_ledger(["Pat", "Sam"], _entries(*BY_HAND))
+    texts.say("RENT SHARE", "FROM P TOO LATE", True, status=409)
+    assert _pairs(texts.app) == set()
+
+
+def test_one_person_can_put_transfers_together_and_take_them_apart(open_ledger) -> None:
+    texts, _ = open_ledger(["Pat"], _entries(*BY_HAND))
+    before = texts.money()
+    texts.say("OWN MOVE", "OWN ARRIVAL", True)
+    assert texts.money() == (before[0] - 80, before[1] - 80, 0, 0)
+    assert texts.choices("RENT SHARE")["SoFi Bank Account"][0] == ["FROM P", "FROM P LATER"]
+    texts.say("OWN MOVE", "OWN ARRIVAL", False)
+    assert texts.money() == before and _questions(texts.app) == []
+
+
+def test_an_undone_transfer_stays_apart_until_it_is_put_together_again(open_ledger) -> None:
+    texts, people = open_ledger(["Pat", "Sam"], _entries(
+        (PAT, 3, -400, "ONLINE TRANSFER TO SAVINGS"), (SAM, 3, 400, "ONLINE TRANSFER FROM CHECKING"),
+        (JOINT, 5, 400, "ONLINE TRANSFER FROM BANK"),
+    ))
+    first, second = "ONLINE TRANSFER TO SAVINGS", "ONLINE TRANSFER FROM CHECKING"
+    assert _pairs(texts.app) == {(second, first)}
+    [row] = texts.app.client.get("/api/review/transfers").json()["pairs"]
+    assert {row["transaction1"], row["transaction2"]} == {texts.id(first), texts.id(second)}
+    listed = texts.app.client.get("/api/transactions", params={"person": people["Pat"]}).json()["data"]
+    assert [row["other_transaction_id"] for row in listed] == [texts.id(second)]
+    assert texts.choices("ONLINE TRANSFER FROM BANK")["Chase Checking"] == ([], "taken")
+
+    texts.say(first, second, False)
+    freed = {("ONLINE TRANSFER FROM BANK", first)}  # the next best by the usual rules
+    assert _pairs(texts.app) == freed
+    texts.refresh_all()
+    assert _pairs(texts.app) == freed
+    texts.say(first, second, True, status=409)  # it belongs to the other one now
+    texts.say(first, "ONLINE TRANSFER FROM BANK", False)
+    assert _pairs(texts.app) == set() and _questions(texts.app) == []
+    apart = texts.money()
+    texts.say(first, second, True)
+    assert _pairs(texts.app) == {(second, first)} and texts.money() == (apart[0] - 400, apart[1] - 400, 0, 0)
+
+
+@pytest.fixture
+def named(couple, tmp_path: Path) -> tuple[Texts, int, int]:
+    """One payment that is matched by a name, and one that the user confirmed."""
+    app, pat, sam = couple
+    for person, name in ((pat, "PAT LEE"), (sam, "SAM RIVERA")):
+        app.client.patch(f"/api/people/{person}", content=json.dumps({"statement_names": [name]}))
+    _add(app, pat, _csv(tmp_path, "pat.csv", [
+        (date(2025, 1, 5), "SENT TO SAM RIVERA", 40), (date(2025, 1, 9), "VENMO OUT", 70), (date(2025, 1, 12), "BOOKS", 15),
+    ]))
+    _add(app, sam, _csv(tmp_path, "sam.csv", [
+        (date(2025, 1, 6), "RECEIVED FROM PAT LEE", -40), (date(2025, 1, 9), "VENMO IN", -70), (date(2025, 1, 12), "PENS", 3),
+    ]))
+    texts = Texts(app)
+    texts.say("VENMO OUT", "VENMO IN", True)
+    assert _pairs(app) == {NAMED, CONFIRMED}
+    return texts, pat, sam
+
+
+NAMED, CONFIRMED = ("RECEIVED FROM PAT LEE", "SENT TO SAM RIVERA"), ("VENMO IN", "VENMO OUT")
+
+
+def _answers(app: App) -> list[int]:
+    with closing(get_connection(app.paths.db)) as conn:
+        return [yes for (yes,) in conn.execute("SELECT is_transfer FROM transfer_answers ORDER BY 1")]
+
+
+def test_undoing_lasts_when_everything_is_read_again(named) -> None:
+    texts, _, _ = named
+    together = texts.money()
+    texts.say(*NAMED, False)
+    texts.say(*CONFIRMED, False)
+    assert texts.money() == (together[0] + 110, together[1] + 110, 0, 0)
+    texts.app.client.post("/api/reprocess")
+    texts.app.wait()
+    texts.refresh_all()
+    assert _pairs(texts.app) == set() and _questions(texts.app) == []
+    texts.say(*NAMED, True)
+    texts.say(*CONFIRMED, True)
+    assert _pairs(texts.app) == {NAMED, CONFIRMED} and texts.money() == together
+
+
+def _give(app: App, slug_owner: int, owner: int | None) -> None:
+    accounts = [row for row in app.client.get("/api/rules/accounts").json()["accounts"] if row["ownerId"] == slug_owner]
+    body = {"accounts": [{"id": row["id"], "owner_id": owner} for row in accounts]}
+    assert app.client.put("/api/people/owners", content=json.dumps(body)).status_code == 200
+    app.wait()
+
+
+def test_a_new_owner_keeps_pairs_that_were_matched_by_a_name(named) -> None:
+    texts, pat, sam = named
+    _give(texts.app, sam, None)  # a name also counts towards shared accounts, so nothing has to be saved
+    assert _pairs(texts.app) == {NAMED, CONFIRMED} and _answers(texts.app) == [1]
+    _give(texts.app, pat, sam)  # now PAT LEE owns neither side
+    assert _pairs(texts.app) == {NAMED, CONFIRMED}
+    texts.refresh_all()
+    assert _pairs(texts.app) == {NAMED, CONFIRMED}
+
+
+def test_removing_a_person_keeps_pairs_that_were_matched_by_a_name(named) -> None:
+    texts, _, sam = named
+    assert texts.app.client.delete(f"/api/people/{sam}").status_code == 200
+    texts.app.wait()
+    assert _pairs(texts.app) == {NAMED, CONFIRMED} and _answers(texts.app) == [1, 1]
+
+
+def test_a_new_owner_never_brings_back_what_was_undone(named) -> None:
+    texts, pat, sam = named
+    texts.say(*NAMED, False)
+    _give(texts.app, sam, None)
+    assert texts.app.client.delete(f"/api/people/{sam}").status_code == 200
+    texts.app.wait()
+    assert _pairs(texts.app) == {CONFIRMED} and _answers(texts.app) == [0, 1]

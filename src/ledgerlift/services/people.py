@@ -10,6 +10,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from ledgerlift import accounts
 from ledgerlift.accounts import SHARED, Owner
 from ledgerlift.services import NotPossible
+from ledgerlift.services.transfers import keeping_named_pairs
 from ledgerlift.store import mark_transfers_pending, transaction
 
 GONE = "This person is no longer in your ledger."
@@ -139,7 +140,7 @@ def change_person(conn: sqlite3.Connection, person_id: int, change: PersonChange
 
 def remove_person(conn: sqlite3.Connection, person_id: int, to: Owner | None = None) -> None:
     """Take someone out. Their accounts go to `to`, or to the last person who is left."""
-    with transaction(conn):
+    with transaction(conn), keeping_named_pairs(conn):
         others = accounts.list_people(conn)
         if others.pop(person_id, None) is None:
             raise NotPossible(GONE)
@@ -159,7 +160,7 @@ def remove_person(conn: sqlite3.Connection, person_id: int, to: Owner | None = N
 
 def set_owners(conn: sqlite3.Connection, owners: list[AccountOwner]) -> None:
     """Change whose some accounts are, all or none. Everything in them goes along."""
-    with transaction(conn):
+    with transaction(conn), keeping_named_pairs(conn):
         if accounts.only_person(conn) is not None:
             raise NotPossible("There is only one person. Add someone else first.")
         for entry in owners:

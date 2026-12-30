@@ -65,7 +65,7 @@ def match_transfer_pairs(
             matched_pairs.append((first, second, 1.0))
             already_matched.update(pair)
 
-    mentioned = _mentioned_people(transactions, household)
+    mentioned = mentioned_people(transactions, household)
     candidates = [
         txn for txn in transactions
         if txn.transaction_id not in already_matched
@@ -150,12 +150,15 @@ def _is_flagged(txn: CanonicalTransaction) -> bool:
     return txn.is_transfer_candidate or txn.is_internal_payment_candidate
 
 
-def _mentioned_people(
+def mentioned_people(
     transactions: list[CanonicalTransaction], household: Household
 ) -> dict[str, set[int]]:
-    """Who each description names, by transaction ID. Only for those that name anyone."""
+    """Who each description names, by transaction ID. Only for those that name anyone.
+
+    A name with 's is a shop, such as SAM'S CLUB.
+    """
     patterns = [
-        (person, re.compile(rf"(?<!\w)(?:{'|'.join(r'\s+'.join(map(re.escape, n.split())) for n in names)})(?!\w)", re.I))
+        (person, re.compile(rf"(?<!\w)(?:{'|'.join(r'\s+'.join(map(re.escape, n.split())) for n in names)})(?!\w|['’]s\b)", re.I))
         for person, names in household.names.items() if names
     ]
     found: dict[str, set[int]] = {}

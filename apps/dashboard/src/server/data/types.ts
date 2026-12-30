@@ -46,6 +46,7 @@ export type Transaction = {
   transfer_pair_id: string | null;
   transfer_match_confidence: number | null;
   other_account?: NamedAccount | null; // the other side of a matched transfer
+  other_transaction_id?: string | null;
   parser_name: string;
   parser_version: string;
   import_timestamp: string; // TIMESTAMP as ISO string
@@ -121,6 +122,8 @@ export type MerchantSummary = {
 
 export type TransferPair = {
   transfer_pair_id: string;
+  transaction1: string; // their IDs
+  transaction2: string;
   confidence: number;
   date1: string;
   date2: string;

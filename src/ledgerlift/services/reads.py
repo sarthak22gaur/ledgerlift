@@ -81,14 +81,18 @@ def transactions(
 
 
 def _with_other_sides(conn: sqlite3.Connection, rows: list[Row]) -> list[Row]:
-    """Add the account on the other side of each transfer, or None."""
+    """Add the other side of each transfer and its account, or None."""
     pairs = {row["transfer_pair_id"] for row in rows if row["transfer_pair_id"]}
     sides = _transactions(conn, queries.other_sides(json.dumps(sorted(pairs)))) if pairs else []
-    return [
-        {**row, "other_account": next((
-            side["account"] for side in sides
+
+    def other(row: Row) -> Row:
+        return next((
+            side for side in sides
             if side["transfer_pair_id"] == row["transfer_pair_id"] and side["transaction_id"] != row["transaction_id"]
-        ), None)}
+        ), {})
+
+    return [
+        {**row, "other_account": other(row).get("account"), "other_transaction_id": other(row).get("transaction_id")}
         for row in rows
     ]
 

@@ -407,6 +407,7 @@ def transfer_pairs(scope: Scope, filters: FilterParams) -> Query:
     WITH paired AS (
       SELECT
         transfer_pair_id,
+        transaction_id,
         transfer_match_confidence,
         transaction_date,
         ABS(amount) AS abs_amount,
@@ -420,6 +421,8 @@ def transfer_pairs(scope: Scope, filters: FilterParams) -> Query:
     )
     SELECT
       a.transfer_pair_id,
+      a.transaction_id AS transaction1,
+      b.transaction_id AS transaction2,
       a.transfer_match_confidence AS confidence,
       a.transaction_date AS date1,
       b.transaction_date AS date2,

@@ -281,9 +281,11 @@ After parsing, the `enrich` step applies rules-based merchant normalization and 
 
 ### Transfers between people
 
-Two transactions are matched if they are in different accounts, have opposite amounts and are at most five days apart. Both must look like a transfer or card payment, or name the person who owns the other account, as listed in `statement_names`. Between accounts of different owners, a pair counts as if it were a day further apart, so transfers between one's own accounts go first.
+Two transactions are matched if they are in different accounts, have opposite amounts and are at most five days apart. Both must look like a transfer or card payment, or name the person who owns the other account, as listed in `statement_names`. A name followed by `'s` doesn't count, because `SAM'S CLUB` is a shop. Between accounts of different owners, a pair counts as if it were a day further apart, so transfers between one's own accounts go first.
 
 Payments that could belong together but don't meet this are listed under Review → Transfers. A yes or no there is kept in the ledger and goes before everything else. Until then, both count as income and spending.
+
+**This was a transfer** in the menu of a transaction saves such a yes for two transactions up to 60 days apart, also between one person's own accounts. **Not a transfer** saves a no for a matched pair. Each of the two can then match another one. When an account gets another owner or a person is removed, in the app or with a command, pairs that only a name held together are saved as a yes.
 
 A transfer between two people is neither income nor spending. For everyone, the two sides cancel out. For one person, it is listed on its own as received or sent within the household.
 

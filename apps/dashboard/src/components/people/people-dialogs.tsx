@@ -14,7 +14,7 @@ import type { Account } from "@/lib/schemas";
 import { count } from "@/lib/statements";
 
 /** Runs a change, and keeps the reason if it was refused. */
-function useChange() {
+export function useChange() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function run(work: () => Promise<void>) {
@@ -45,7 +45,7 @@ type FormProps = {
   children?: React.ReactNode;
 };
 
-function FormDialog({
+export function FormDialog({
   title, description, submitLabel, cancelLabel = "Cancel", destructive, ready = true, change, onSubmit, onClose, children,
 }: FormProps) {
   return (

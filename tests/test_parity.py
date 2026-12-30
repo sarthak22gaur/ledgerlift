@@ -98,7 +98,7 @@ def _query_string(text: str) -> dict[str, str]:
 
 
 # What answers have gained since the results were recorded.
-_ADDED = {"householdReceived", "householdSent", "netAfterHousehold", "other_account", "isEmpty"}
+_ADDED = {"householdReceived", "householdSent", "netAfterHousehold", "other_account", "other_transaction_id", "transaction1", "transaction2", "isEmpty"}
 
 
 def _without_additions(value: Any) -> Any:

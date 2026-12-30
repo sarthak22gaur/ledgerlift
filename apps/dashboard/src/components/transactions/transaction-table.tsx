@@ -129,7 +129,7 @@ export default function TransactionTable({
               </TableHead>
             ))}
             {actions && (
-              <TableHead className="hidden w-[148px] sm:table-cell"><span className="sr-only">Actions</span></TableHead>
+              <TableHead className="hidden w-[172px] sm:table-cell"><span className="sr-only">Actions</span></TableHead>
             )}
           </TableRow>
         </TableHeader>

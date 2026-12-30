@@ -20,7 +20,9 @@ import DataSettingsPage from "@/app/settings/page";
 import PeoplePage from "@/app/settings/people/page";
 import StatementsPage from "@/app/statements/page";
 import TransactionsPage from "@/app/transactions/page";
+import { LinkTransferButton } from "@/components/transactions/transfer-dialogs";
 import { switchHref, viewHref } from "@/lib/view";
+import type { Transaction } from "@/server/data/types";
 
 const at = vi.hoisted(() => ({ pathname: "/", search: "" }));
 const push = vi.fn();
@@ -233,14 +235,88 @@ it("doesn't mention people while there is one", async () => {
   expect(container.querySelector("h1")!.textContent).toBe("Home");
 });
 
-it("asks about possible transfers and saves the answer", async () => {
-  await open(<TransfersPage />, "/review/transfers", "person=2");
+/** Collects what is saved from now on. */
+function collect(): unknown[] {
   const sent: unknown[] = [];
   const serve = fetch;
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     if (init?.method === "POST") { sent.push([path, JSON.parse(init.body as string)]); return Response.json({}); }
     return serve(path);
   });
+  return sent;
+}
+async function press(text: string) {
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((button) => button.textContent!.startsWith(text));
+  await act(async () => { buttons.at(-1)!.click(); });
+  await settle();
+}
+const dialog = () => document.querySelector('[role="dialog"]');
+const picked = () => [...dialog()!.querySelectorAll<HTMLInputElement>("input")].map((input) => input.checked);
+const side = (id: string, account: object) => ({ transaction_id: id, account, date: "2026-01-20", description: `PAYMENT ${id}` });
+
+it("puts a transfer together by hand, with a single choice made already", async () => {
+  answers["/api/review/transfers/choices"] = [
+    { account: checking, payments: [side("x", checking)], reason: null }, { account: joint, payments: [], reason: "statement" },
+  ];
+  await open(<LinkTransferButton transaction={transaction("t") as unknown as Transaction} />, "/transactions", "");
+  const sent = collect();
+  await press("This was a transfer");
+  expect(dialog()!.textContent).toContain("Pat's checking · 1 payment fits");
+  expect(picked()).toEqual([true, false]);
+  await act(async () => { dialog()!.querySelectorAll<HTMLInputElement>("input")[1].click(); });
+  await press("Next");
+  expect(dialog()!.textContent).toContain("There is no statement of Joint for Jan 5, 2026 yet");
+  await press("Back");
+  await act(async () => { dialog()!.querySelectorAll<HTMLInputElement>("input")[0].click(); });
+  await press("Next");
+  expect(picked()).toEqual([true]);
+  await press("Save as transfer");
+  expect(sent).toEqual([["/api/review/transfers/answers", { transfers: [{ first: "t", second: "x" }], is_transfer: true }]]);
+  expect(dialog()).toBeNull();
+});
+
+it("chooses none of several payments by itself", async () => {
+  answers["/api/review/transfers/choices"] = [{ account: checking, payments: [side("x", checking), side("y", checking)], reason: null }];
+  await open(<LinkTransferButton transaction={transaction("t") as unknown as Transaction} />, "/transactions", "");
+  await press("This was a transfer");
+  await press("Next");
+  expect(picked()).toEqual([false, false]);
+  expect([...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Save as transfer")!.disabled).toBe(true);
+});
+
+it("takes a matched transfer apart after saying what that does", async () => {
+  answers["/api/review/transfers"] = {
+    possible: [], unmatched: { data: [], total: 0, page: 1, pageSize: 50 },
+    pairs: [{
+      transfer_pair_id: "p", transaction1: "a", transaction2: "b", confidence: 1, date1: "2026-01-05", date2: "2026-01-05", amount: 40,
+      account1: card, account2: checking, description1: "", description2: "", direction1: "debit", direction2: "credit", is_internal_payment: false,
+    }],
+  };
+  await open(<TransfersPage />, "/review/transfers", "");
+  const sent = collect();
+  await press("Not a transfer");
+  expect(dialog()!.textContent).toContain("Both sides count as income and spending again");
+  expect(sent).toEqual([]);
+  await press("Not a transfer");
+  expect(sent).toEqual([["/api/review/transfers/answers", { transfers: [{ first: "a", second: "b" }], is_transfer: false }]]);
+});
+
+it("confirms a yes to all with the number and the total", async () => {
+  const review = answers["/api/review/transfers"] as { possible: object[] };
+  review.possible.push({ amount: 2.5, from: side("c", card), to: side("d", checking) });
+  await open(<TransfersPage />, "/review/transfers", "");
+  const sent = collect();
+  await press("Yes to all 2");
+  expect(dialog()!.textContent).toContain("2 transfers, $42.50 in total");
+  expect(dialog()!.textContent).toContain("undo each");
+  expect(sent).toEqual([]);
+  await press("Yes, all are transfers");
+  expect((sent as [string, { transfers: unknown[] }][])[0][1].transfers).toHaveLength(2);
+});
+
+it("asks about possible transfers and saves the answer", async () => {
+  await open(<TransfersPage />, "/review/transfers", "person=2");
+  const sent = collect();
   expect(container.textContent).toContain("Could these be transfers between you?");
   const yes = [...container.querySelectorAll("button")].find((button) => button.textContent!.startsWith("Yes, a transfer"))!;
   await act(async () => { yes.click(); });

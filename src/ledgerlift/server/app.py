@@ -202,6 +202,9 @@ VIEW_READS: dict[str, ScopedRead] = {
 # These are the same for the whole household.
 READS: dict[str, Read] = {
     "/people": lambda conn, params: people.list_people(conn),
+    "/review/transfers/choices": lambda conn, params: transfers.other_side_choices(
+        conn, _required(params, "transaction")
+    ),
     "/rules": _rules,
     "/rules/accounts": lambda conn, params: {
         "accounts": rules.list_accounts(conn),

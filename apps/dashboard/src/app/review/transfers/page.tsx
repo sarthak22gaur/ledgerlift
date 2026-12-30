@@ -18,6 +18,7 @@ import {
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ArrowRightLeft, CircleAlert } from "lucide-react";
 import TransactionTable from "@/components/transactions/transaction-table";
+import { LinkTransferButton, UndoTransferButton } from "@/components/transactions/transfer-dialogs";
 import type { TransferReview } from "@/server/data/types";
 import PossibleTransfers from "./possible-transfers";
 
@@ -120,13 +121,15 @@ export default function TransfersPage() {
                       <CardContent>
                         <p className="mb-4 text-sm text-muted-foreground">
                           These look like transfers between your accounts, but the other side isn&apos;t in
-                          LedgerLift. Usually a statement of the other account is missing.
+                          LedgerLift. Usually a statement of the other account is missing. If it is there, choose
+                          <strong className="font-medium"> This was a transfer</strong>.
                         </p>
                         <TransactionTable
                           transactions={unmatchedData.slice(0, 50)}
                           total={unmatchedTotal}
                           page={1}
                           pageSize={50}
+                          actions={(transaction) => <LinkTransferButton transaction={transaction} />}
                         />
                       </CardContent>
                     </Card>
@@ -155,6 +158,7 @@ export default function TransfersPage() {
                                 <TableHead>From</TableHead>
                                 <TableHead>To</TableHead>
                                 <TableHead>Type</TableHead>
+                                <TableHead><span className="sr-only">Actions</span></TableHead>
                               </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -184,6 +188,9 @@ export default function TransfersPage() {
                                       ) : (
                                         <Badge variant="outline">Transfer</Badge>
                                       )}
+                                    </TableCell>
+                                    <TableCell className="text-right">
+                                      <UndoTransferButton pair={{ first: pair.transaction1, second: pair.transaction2, amount: pair.amount, from: fromAcct.name, to: toAcct.name }} />
                                     </TableCell>
                                   </TableRow>
                                 );

@@ -335,6 +335,9 @@ class TestSeveralPeople:
         assert pairs("ZELLE TO S EX", "ZELLE PAT EXAMPLE", account=4) == 1  # the shared account
         assert pairs("ZELLE TO SAM EXAMPLE", "ZELLE PAT EXAMPLE", account=3) == 0
         assert pairs("ZELLE TO SAM EXAMPLES", "ZELLE PAT EXAMPLE") == 0  # part of another name
+        for shop in ("SAM EXAMPLE'S CLUB", "SAM EXAMPLE’s Club"):
+            assert pairs(shop, "ZELLE PAT EXAMPLE") == 0
+        assert pairs("'SAM EXAMPLE' ZELLE", "ZELLE PAT EXAMPLE") == 1
         assert pairs("ZELLE TO SAM EXAMPLE", "REFUND") == 0  # it would hide a purchase and a refund
         assert pairs("ZELLE TO BOB", "ZELLE PAT EXAMPLE") == 0  # an outsider
         assert pairs("ZELLE TO SAM EXAMPLE", "ZELLE PAT EXAMPLE", day=DAY + timedelta(days=6)) == 0

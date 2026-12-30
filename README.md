@@ -84,6 +84,10 @@ Choose whose numbers to see at the top of each page: everyone's, one person's wi
 
 Money that goes from one person to another isn't income or spending. In one person's numbers it is listed as **Within the household**. When LedgerLift isn't sure whether two payments belong together, it asks under **Review → Transfers**. It finds more by itself if you add the names your banks use under **Settings → People → Names on statements**.
 
+### Transfers it missed or got wrong
+
+Under **Transactions**, open the menu of a transaction and choose **This was a transfer**. Then pick the other account and the matching payment. To take a transfer apart, choose **Not a transfer** in the same menu.
+
 ## Every month
 
 1. Open LedgerLift. **Home** lists the statements that are missing.

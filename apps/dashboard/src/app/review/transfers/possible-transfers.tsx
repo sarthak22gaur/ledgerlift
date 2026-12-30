@@ -2,9 +2,11 @@
 
 import { useRef, useState } from "react";
 import { ArrowDown, ArrowRight } from "lucide-react";
+import { FormDialog, useChange } from "@/components/people/people-dialogs";
 import { ErrorText } from "@/components/settings/panel";
+import { saveTransferAnswer } from "@/components/transactions/transfer-dialogs";
 import { Button } from "@/components/ui/button";
-import { postJson, refetchAll } from "@/lib/api";
+import { refetchAll } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatDate } from "@/lib/date";
 import { ownerName, usePeople } from "@/lib/people";
@@ -21,6 +23,8 @@ export default function PossibleTransfers({ questions }: { questions: PossibleTr
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const change = useChange();
   const open = questions.filter((question) => !answered.includes(id(question)));
 
   async function answer(chosen: PossibleTransfer[], isTransfer: boolean) {
@@ -28,10 +32,7 @@ export default function PossibleTransfers({ questions }: { questions: PossibleTr
     setError(null);
     setNotice("");
     try {
-      await postJson("/api/review/transfers/answers", {
-        transfers: chosen.map(({ from, to }) => ({ first: from.transaction_id, second: to.transaction_id })),
-        is_transfer: isTransfer,
-      });
+      await saveTransferAnswer(chosen.map(({ from, to }) => ({ first: from.transaction_id, second: to.transaction_id })), isTransfer);
       setAnswered((ids) => [...ids, ...chosen.map(id)]);
       setNotice(isTransfer
         ? `Saved. ${count(chosen.length, "transfer")} won't count as income or spending.`
@@ -61,7 +62,7 @@ export default function PossibleTransfers({ questions }: { questions: PossibleTr
           <h2 id="possible-heading" ref={heading} tabIndex={-1} className="text-base font-semibold outline-none">Could these be transfers between you?</h2>
           <p className="text-sm text-muted-foreground">Until you answer, they count as income and spending.</p>
         </div>
-        {open.length > 1 && <Button variant="outline" disabled={saving} onClick={() => void answer(open, true)}>Yes to all {open.length}</Button>}
+        {open.length > 1 && <Button variant="outline" disabled={saving} onClick={() => setConfirming(true)}>Yes to all {open.length}</Button>}
       </div>
       <p role="status" className="text-sm text-muted-foreground">{notice}</p>
       <ErrorText>{error}</ErrorText>
@@ -86,6 +87,13 @@ export default function PossibleTransfers({ questions }: { questions: PossibleTr
             );
           })}
         </ul>
+      )}
+      {confirming && (
+        <FormDialog
+          title={`Yes to all ${open.length}?`} submitLabel="Yes, all are transfers" change={change} onClose={() => setConfirming(false)}
+          description={`${count(open.length, "transfer")}, ${formatCurrency(open.reduce((sum, { amount }) => sum + amount, 0))} in total. They stop counting as income and spending. You can undo each of them later under Transactions.`}
+          onSubmit={async () => { setConfirming(false); await answer(open, true); }}
+        />
       )}
     </section>
   );
