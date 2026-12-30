@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useCallback, useTransition } from "react";
+import { formatInstitution } from "@/lib/display-names";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { format, parse } from "date-fns";
 import { Search, CalendarIcon, DollarSign, X } from "lucide-react";
@@ -17,6 +18,26 @@ import {
 } from "@/components/ui/select";
 import { useAccountLabels } from "@/lib/api";
 import { getActiveFilterCount, parseFilters } from "@/lib/filters";
+
+type FilterInputProps = Omit<React.ComponentProps<typeof Input>, "value" | "defaultValue"> & {
+  value: string;
+  onApply: (value: string) => void;
+};
+
+/** Applies what was typed on Enter or when it loses focus, and follows the filter when that changes elsewhere. */
+function FilterInput({ value, onApply, ...props }: FilterInputProps) {
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { input.current!.value = value; }, [value]);
+  return (
+    <Input
+      ref={input}
+      defaultValue={value}
+      onKeyDown={(e) => { if (e.key === "Enter") onApply(e.currentTarget.value); }}
+      onBlur={(e) => { if (e.target.value !== value) onApply(e.target.value); }}
+      {...props}
+    />
+  );
+}
 
 type FilterBarProps = {
   institutions?: string[];
@@ -55,7 +76,10 @@ export default function FilterBar({
     [searchParams, router, pathname, startTransition]
   );
 
+  const bar = useRef<HTMLDivElement>(null);
   const clearAll = useCallback(() => {
+    // Text that was typed but not applied yet isn't in the URL.
+    bar.current!.querySelectorAll("input").forEach((input) => { input.value = ""; });
     startTransition(() => {
       router.push(pathname);
     });
@@ -72,22 +96,22 @@ export default function FilterBar({
   const [endOpen, setEndOpen] = useState(false);
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div ref={bar} className="flex flex-wrap items-center gap-2">
       {/* Search — full width on mobile, constrained on desktop */}
       <div className="relative w-full lg:max-w-xs lg:flex-1">
         <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input
+        <FilterInput
           placeholder="Search..."
-          defaultValue={filters.search ?? ""}
+          aria-label="Search"
+          value={filters.search ?? ""}
           className="pl-8 h-9 text-sm"
-          onKeyDown={(e) => { if (e.key === "Enter") updateParam("search", e.currentTarget.value); }}
-          onBlur={(e) => { if (e.target.value !== (filters.search ?? "")) updateParam("search", e.target.value); }}
+          onApply={(value) => updateParam("search", value)}
         />
       </div>
 
       {/* Date pickers */}
       <Popover open={startOpen} onOpenChange={setStartOpen}>
-        <PopoverTrigger className="inline-flex flex-1 lg:flex-none items-center gap-1.5 h-9 px-3 text-sm font-normal rounded-md border border-input bg-background hover:bg-accent hover:text-accent-foreground justify-start">
+        <PopoverTrigger className="inline-flex flex-1 lg:flex-none items-center gap-1.5 h-9 px-3 text-sm font-normal rounded-md border border-input bg-background hover:bg-accent hover:text-accent-foreground justify-start focus-visible:outline-2 focus-visible:outline-ring">
           <CalendarIcon className="size-3.5 text-muted-foreground" />
           {startDate ? format(startDate, "MMM d, yyyy") : <span className="text-muted-foreground">From</span>}
         </PopoverTrigger>
@@ -97,7 +121,7 @@ export default function FilterBar({
       </Popover>
 
       <Popover open={endOpen} onOpenChange={setEndOpen}>
-        <PopoverTrigger className="inline-flex flex-1 lg:flex-none items-center gap-1.5 h-9 px-3 text-sm font-normal rounded-md border border-input bg-background hover:bg-accent hover:text-accent-foreground justify-start">
+        <PopoverTrigger className="inline-flex flex-1 lg:flex-none items-center gap-1.5 h-9 px-3 text-sm font-normal rounded-md border border-input bg-background hover:bg-accent hover:text-accent-foreground justify-start focus-visible:outline-2 focus-visible:outline-ring">
           <CalendarIcon className="size-3.5 text-muted-foreground" />
           {endDate ? format(endDate, "MMM d, yyyy") : <span className="text-muted-foreground">To</span>}
         </PopoverTrigger>
@@ -108,10 +132,10 @@ export default function FilterBar({
 
       {/* Selects */}
       <Select value={filters.institutions?.[0] ?? ""} onValueChange={(v) => updateParam("institutions", v)}>
-        <SelectTrigger className="h-9 flex-1 lg:flex-none lg:w-auto text-sm"><SelectValue placeholder="Institution" /></SelectTrigger>
+        <SelectTrigger aria-label="Bank" className="h-9 flex-1 lg:flex-none lg:w-auto text-sm"><SelectValue>{(v: string) => (v ? formatInstitution(v) : <span className="text-muted-foreground">Bank</span>)}</SelectValue></SelectTrigger>
         <SelectContent alignItemWithTrigger={false}>
-          <SelectItem value="">All institutions</SelectItem>
-          {institutions.map((i) => <SelectItem key={i} value={i}>{i}</SelectItem>)}
+          <SelectItem value="">All banks</SelectItem>
+          {institutions.map((i) => <SelectItem key={i} value={i}>{formatInstitution(i)}</SelectItem>)}
         </SelectContent>
       </Select>
 
@@ -126,7 +150,7 @@ export default function FilterBar({
       </Select>
 
       <Select value={filters.categories?.[0] ?? ""} onValueChange={(v) => updateParam("categories", v)}>
-        <SelectTrigger className="h-9 flex-1 lg:flex-none lg:w-auto text-sm"><SelectValue placeholder="Category" /></SelectTrigger>
+        <SelectTrigger aria-label="Category" className="h-9 flex-1 lg:flex-none lg:w-auto text-sm"><SelectValue placeholder="Category" /></SelectTrigger>
         <SelectContent alignItemWithTrigger={false}>
           <SelectItem value="">All categories</SelectItem>
           {categories.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
@@ -134,11 +158,11 @@ export default function FilterBar({
       </Select>
 
       <Select value={filters.direction ?? ""} onValueChange={(v) => updateParam("direction", v)}>
-        <SelectTrigger className="h-9 flex-1 lg:flex-none lg:w-auto text-sm"><SelectValue placeholder="Direction" /></SelectTrigger>
+        <SelectTrigger aria-label="Money in or out" className="h-9 flex-1 lg:flex-none lg:w-auto text-sm"><SelectValue>{(v: string) => ({ debit: "Money out", credit: "Money in" })[v] ?? <span className="text-muted-foreground">In or out</span>}</SelectValue></SelectTrigger>
         <SelectContent alignItemWithTrigger={false}>
-          <SelectItem value="">All</SelectItem>
-          <SelectItem value="debit">Expenses</SelectItem>
-          <SelectItem value="credit">Income</SelectItem>
+          <SelectItem value="">In or out</SelectItem>
+          <SelectItem value="debit">Money out</SelectItem>
+          <SelectItem value="credit">Money in</SelectItem>
         </SelectContent>
       </Select>
 
@@ -146,32 +170,24 @@ export default function FilterBar({
       <div className="flex w-full lg:w-auto items-center gap-1.5">
         <DollarSign className="hidden lg:block size-3.5 text-muted-foreground shrink-0" />
         <div className="relative flex-1 lg:w-24 lg:flex-none">
-          <Input
+          <FilterInput
             type="number"
             placeholder="Min"
-            defaultValue={filters.minAmount != null ? String(filters.minAmount) : ""}
+            aria-label="Minimum amount"
+            value={filters.minAmount != null ? String(filters.minAmount) : ""}
             className="h-9 text-sm tabular-nums"
-            onKeyDown={(e) => { if (e.key === "Enter") updateParam("minAmount", e.currentTarget.value); }}
-            onBlur={(e) => {
-              const val = e.target.value;
-              const cur = filters.minAmount != null ? String(filters.minAmount) : "";
-              if (val !== cur) updateParam("minAmount", val);
-            }}
+            onApply={(value) => updateParam("minAmount", value)}
           />
         </div>
         <span className="text-xs text-muted-foreground">–</span>
         <div className="relative flex-1 lg:w-24 lg:flex-none">
-          <Input
+          <FilterInput
             type="number"
             placeholder="Max"
-            defaultValue={filters.maxAmount != null ? String(filters.maxAmount) : ""}
+            aria-label="Maximum amount"
+            value={filters.maxAmount != null ? String(filters.maxAmount) : ""}
             className="h-9 text-sm tabular-nums"
-            onKeyDown={(e) => { if (e.key === "Enter") updateParam("maxAmount", e.currentTarget.value); }}
-            onBlur={(e) => {
-              const val = e.target.value;
-              const cur = filters.maxAmount != null ? String(filters.maxAmount) : "";
-              if (val !== cur) updateParam("maxAmount", val);
-            }}
+            onApply={(value) => updateParam("maxAmount", value)}
           />
         </div>
       </div>

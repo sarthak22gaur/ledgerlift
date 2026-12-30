@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -536,6 +537,18 @@ def refresh(
     """Bring categories and transfer pairs up to date with the current rules."""
     enrich_all(conn, paths, before_file=before_file)
     run_transfer_matching(conn)
+
+
+def export_content(conn: sqlite3.Connection, kind: str, net: bool = False) -> bytes:
+    """The transactions as one "csv" or "json" file, with the same content as `export` writes."""
+    from ledgerlift.enrich.transfers import filter_net_transactions
+
+    txns = sort_transactions(deduplicate_transactions([_row_to_txn(row) for row in _store.list_transactions(conn)]))
+    if net:
+        txns = filter_net_transactions(txns)
+    write = export_json if kind == "json" else export_csv
+    with tempfile.TemporaryDirectory(prefix="ledgerlift-") as folder:
+        return write(txns, Path(folder) / f"transactions.{kind}").read_bytes()
 
 
 def export(

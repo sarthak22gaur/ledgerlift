@@ -109,7 +109,7 @@ def _newer_schema(entries: dict[str, bytes]) -> None:
         (lambda e: e.pop("manifest.json"), "not a LedgerLift backup"),
         (lambda e: e.update({"raw/../../escape.pdf": b"x"}), "unexpected file"),
         (lambda e: e.update({"ledgerlift.sqlite": e["ledgerlift.sqlite"][:5000]}), ""),
-        (lambda e: [e.pop(n) for n in list(e) if n.startswith("raw/")], "don't match"),
+        (lambda e: [e.pop(n) for n in list(e) if n.startswith("raw/")], "incomplete"),
         (_newer_schema, "newer LedgerLift"),
     ],
     ids=["no-manifest", "outside-folder", "truncated-database", "missing-statement", "newer-schema"],
@@ -297,3 +297,17 @@ def test_manifest_records_versions_and_counts(archive: Path) -> None:
         assert "raw/chase/checking/2026/a é.pdf" in zf.namelist()
     assert manifest["schema_version"] == 4
     assert manifest["counts"]["transactions"] == manifest["counts"]["raw files"] == 1
+
+
+def test_backup_zip_never_replaces_a_file(paths: Paths, archive: Path, tmp_path: Path) -> None:
+    folder = tmp_path / "backups"
+    for _ in range(3):
+        result = CliRunner().invoke(cli, ["backup-zip", "--out", str(folder)])
+        assert result.exit_code == 0, result.output
+    names = sorted(path.stem for path in folder.iterdir())
+    assert len(names) == 3 and [name[len(names[0]):] for name in names] == ["", "-2", "-3"]
+
+    before = archive.read_bytes()
+    result = CliRunner().invoke(cli, ["backup-zip", "--out", str(archive)])
+    assert result.exit_code == 1 and "already exists" in result.output
+    assert archive.read_bytes() == before

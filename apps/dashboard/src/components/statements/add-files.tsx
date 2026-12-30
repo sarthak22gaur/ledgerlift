@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 type Upload = { id: number; name: string; error?: string };
 
 /** Where statements are dropped or picked. Files can be dropped anywhere on the page. */
-export function AddFiles({ kinds }: { kinds: string[] }) {
+export function AddFiles({ kinds = [], compact = false }: { kinds?: string[]; compact?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -77,16 +77,19 @@ export function AddFiles({ kinds }: { kinds: string[] }) {
     <section aria-label="Add statements" className="space-y-3">
       <div
         className={cn(
-          "flex flex-col items-center rounded-lg border border-dashed p-8 text-center transition-colors",
+          "flex rounded-lg border border-dashed transition-colors",
+          compact ? "flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3" : "flex-col items-center p-8 text-center",
           dragging && "border-primary bg-muted/50",
         )}
       >
-        <FileUp className="mb-3 size-6 text-muted-foreground" aria-hidden="true" />
-        <h2 className="text-lg font-semibold">{dragging ? "Drop them here" : "Add statements"}</h2>
-        <p id="add-files-help" className="mt-1 max-w-lg text-sm text-muted-foreground">
-          Drop PDF or CSV files from your bank here, as many as you like. They stay on this computer.
-        </p>
-        <Button className="mt-4" aria-describedby="add-files-help" onClick={() => input.current?.click()}>Choose files</Button>
+        <FileUp className={cn("size-6 text-muted-foreground", compact ? "hidden sm:block" : "mb-3")} aria-hidden="true" />
+        <div className={cn(compact && "min-w-0 flex-1 basis-60")}>
+          <h2 className={cn("font-semibold", !compact && "text-lg")}>{dragging ? "Drop them here" : "Add statements"}</h2>
+          <p id="add-files-help" className={cn("max-w-lg text-sm text-muted-foreground", !compact && "mt-1")}>
+            {compact ? "Drop new PDF or CSV files anywhere on this page." : "Drop PDF or CSV files from your bank here, as many as you like. They stay on this computer."}
+          </p>
+        </div>
+        <Button className={cn(!compact && "mt-4")} aria-describedby="add-files-help" onClick={() => input.current?.click()}>Choose files</Button>
         <input ref={input} type="file" multiple accept=".pdf,.csv" className="hidden" aria-label="Statement files" />
         {kinds.length > 0 && (
           <details className="mt-4 max-w-lg text-xs text-muted-foreground">

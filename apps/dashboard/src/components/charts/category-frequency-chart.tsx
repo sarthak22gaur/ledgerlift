@@ -97,7 +97,7 @@ export default function CategoryFrequencyChart({ data }: Props) {
 
   return (
     <div>
-      <h3 className="text-sm font-semibold mb-2">Most Frequent Categories</h3>
+      <h2 className="text-sm font-semibold mb-2">Most Frequent Categories</h2>
       <ReactEChartsCore
         echarts={echarts}
         option={option}

@@ -29,7 +29,7 @@ export default function TopMerchants({ merchants }: TopMerchantsProps) {
                   <span className="font-medium truncate">{m.merchant}</span>
                   <div className="flex items-center gap-3 shrink-0 ml-3">
                     <span className="text-xs text-muted-foreground">
-                      {m.count} txn{m.count !== 1 ? "s" : ""}
+                      {m.count} transaction{m.count !== 1 ? "s" : ""}
                     </span>
                     <span className="font-mono text-sm tabular-nums">
                       {formatCurrency(m.amount)}

@@ -9,5 +9,6 @@ SUPPORTED_SOURCES: dict[str, list[str]] = {
     "deserve": ["credit"],
 }
 
+LOG_NAME = "ledgerlift.log"
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"

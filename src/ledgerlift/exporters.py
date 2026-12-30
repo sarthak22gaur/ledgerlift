@@ -96,6 +96,11 @@ class JsonEncoder(json.JSONEncoder):
         return super().default(o)
 
 
+def as_text_cell(text: str) -> str:
+    """Keep a spreadsheet from running text as a formula. Only for text, because amounts can start with a minus."""
+    return f"'{text}" if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
+
+
 def export_csv(transactions: list[CanonicalTransaction], output_path: Path) -> Path:
     """Export transactions to CSV."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -115,6 +120,8 @@ def export_csv(transactions: list[CanonicalTransaction], output_path: Path) -> P
                     row[field] = value.value
                 elif value is None:
                     row[field] = ""
+                elif isinstance(value, str):
+                    row[field] = as_text_cell(value)
                 else:
                     row[field] = str(value)
             writer.writerow(row)

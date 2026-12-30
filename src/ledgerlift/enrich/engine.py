@@ -60,6 +60,18 @@ class Override:
     compiled: re.Pattern[str] | None = field(default=None, repr=False)
 
 
+def category_choice_id(transaction_id: str) -> str:
+    """The ID of the correction with the user's latest category for one transaction."""
+    return f"category-review:{transaction_id}"
+
+
+def _precedence(override: Override) -> int:
+    """The user's latest choice for one transaction, then others for just one, then text patterns."""
+    if not override.transaction_id:
+        return 2
+    return 0 if override.id == category_choice_id(override.transaction_id) else 1
+
+
 def _load_yaml(path: Path | None) -> dict | list | None:
     if path is None or not path.exists():
         return None
@@ -297,8 +309,12 @@ class RuleEngine:
         cls,
         conn: "sqlite3.Connection",
         enable_fuzzy: bool = True,
+        merchant_rules: list[dict] | None = None,
     ) -> "RuleEngine":
-        """Construct a RuleEngine by loading rules from the SQLite store."""
+        """Construct a RuleEngine by loading rules from the SQLite store.
+
+        `merchant_rules` takes the place of the stored ones, to see what others would do.
+        """
         import sqlite3  # noqa: PLC0415
         from ledgerlift.store import (  # noqa: PLC0415
             list_category_overrides,
@@ -308,7 +324,7 @@ class RuleEngine:
             list_merchant_rules,
         )
 
-        raw_merchant = list_merchant_rules(conn)
+        raw_merchant = list_merchant_rules(conn) if merchant_rules is None else merchant_rules
         raw_category = list_category_rules(conn)
 
         def _override_rows_to_dicts(rows: list[dict]) -> list[dict]:
@@ -360,30 +376,23 @@ class RuleEngine:
         merchant_resolved = False
         category_resolved = False
 
-        for ov in self.merchant_overrides:
-            if self._override_matches(ov, txn):
-                if ov.merchant:
-                    updates["merchant_normalized"] = ov.merchant
-                    updates["merchant_confidence"] = 1.0
-                    updates["merchant_rule_id"] = f"override:{ov.id}"
-                    merchant_resolved = True
-                if ov.category:
-                    updates["category_normalized"] = ov.category
-                    updates["category_confidence"] = 1.0
-                    updates["category_rule_id"] = f"override:{ov.id}"
-                    updates["subcategory_normalized"] = ov.subcategory
-                    category_resolved = True
-                break
+        named = self._applicable(self.merchant_overrides, txn)
+        ov = next((ov for ov in named if ov.merchant), None)
+        if ov:
+            updates["merchant_normalized"] = ov.merchant
+            updates["merchant_confidence"] = 1.0
+            updates["merchant_rule_id"] = f"override:{ov.id}"
+            merchant_resolved = True
 
-        for ov in self.category_overrides:
-            if not category_resolved and self._override_matches(ov, txn):
-                if ov.category:
-                    updates["category_normalized"] = ov.category
-                    updates["category_confidence"] = 1.0
-                    updates["category_rule_id"] = f"override:{ov.id}"
-                    updates["subcategory_normalized"] = ov.subcategory
-                    category_resolved = True
-                break
+        # Of the same precedence, merchant overrides go first.
+        candidates = sorted([*named, *self._applicable(self.category_overrides, txn)], key=_precedence)
+        ov = next((ov for ov in candidates if ov.category), None)
+        if ov:
+            updates["category_normalized"] = ov.category
+            updates["category_confidence"] = 1.0
+            updates["category_rule_id"] = f"override:{ov.id}"
+            updates["subcategory_normalized"] = ov.subcategory
+            category_resolved = True
 
         if not merchant_resolved:
             for rule in self.merchant_rules:
@@ -507,6 +516,17 @@ class RuleEngine:
                 return False
 
         return True
+
+    def _applicable(self, overrides: list[Override], txn: CanonicalTransaction) -> list[Override]:
+        """The override with the highest precedence, then the oldest one for what that leaves open.
+
+        Any others that match have no effect.
+        """
+        matching = [ov for ov in overrides if self._override_matches(ov, txn)]
+        if not matching:
+            return []
+        best, oldest = min(matching, key=_precedence), matching[0]
+        return [best] if best is oldest else [best, oldest]
 
     @staticmethod
     def _override_matches(override: Override, txn: CanonicalTransaction) -> bool:

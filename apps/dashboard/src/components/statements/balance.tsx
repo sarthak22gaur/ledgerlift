@@ -9,7 +9,7 @@ export function Balance({ balance }: { balance: BalanceCheck }) {
       {balance.matches === null ? (
         <CircleHelp className="size-3.5 text-muted-foreground" aria-hidden="true" />
       ) : balance.matches ? (
-        <CircleCheck className="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+        <CircleCheck className="size-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
       ) : (
         <CircleAlert className="size-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
       )}

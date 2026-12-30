@@ -5,6 +5,7 @@ import DataPage from "@/components/layout/data-page";
 import { useAccountLabels } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatDate } from "@/lib/date";
+import { count } from "@/lib/statements";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -20,10 +21,10 @@ import { ArrowRightLeft, CircleAlert } from "lucide-react";
 import TransactionTable from "@/components/transactions/transaction-table";
 import type { TransferReview } from "@/server/data/types";
 
-function ConfidenceBadge({ confidence }: { confidence: number }) {
-  if (confidence >= 0.95) return <Badge variant="secondary">Exact</Badge>;
-  if (confidence >= 0.85) return <Badge variant="secondary">High</Badge>;
-  return <Badge variant="outline">Moderate</Badge>;
+/** The bank of one side can have booked it some days later. */
+function dayGap(first: string, second: string): string {
+  const days = Math.abs(Math.round((new Date(second).getTime() - new Date(first).getTime()) / 86400000));
+  return `(${count(days, "day")} apart)`;
 }
 
 export default function TransfersPage() {
@@ -31,10 +32,10 @@ export default function TransfersPage() {
   const accountLabel = useAccountLabels();
 
   return (
-    <DataPage<TransferReview> title="Transfers" path={`/api/review/transfers?${searchParams}`}>
+    <DataPage<TransferReview> title="Review" path={`/api/review/transfers?${searchParams}`}>
       {({ pairs, unmatched }) => {
         const ccPaymentPairs = pairs.filter((p) => p.is_internal_payment);
-        const totalEliminated = pairs.reduce((sum, p) => sum + p.amount, 0);
+        const matchedAmount = pairs.reduce((sum, p) => sum + p.amount, 0);
 
         // The query already filters to unpaired candidates; trust the total
         // (data is just the current page slice).
@@ -49,11 +50,11 @@ export default function TransfersPage() {
                 <CardContent className="flex items-start justify-between">
                   <div className="space-y-1">
                     <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                      Matched Pairs
+                      Matched transfers
                     </p>
                     <p className="text-2xl font-semibold">{pairs.length}</p>
                     <p className="text-xs text-muted-foreground">
-                      {formatCurrency(totalEliminated)} eliminated
+                      {formatCurrency(matchedAmount)}, not counted twice
                     </p>
                   </div>
                   <div className="rounded-lg bg-muted p-2">
@@ -65,10 +66,10 @@ export default function TransfersPage() {
                 <CardContent className="flex items-start justify-between">
                   <div className="space-y-1">
                     <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                      CC Payments
+                      Card payments
                     </p>
                     <p className="text-2xl font-semibold">{ccPaymentPairs.length}</p>
-                    <p className="text-xs text-muted-foreground">both sides excluded</p>
+                    <p className="text-xs text-muted-foreground">Not counted as spending or income</p>
                   </div>
                 </CardContent>
               </Card>
@@ -76,11 +77,11 @@ export default function TransfersPage() {
                 <CardContent className="flex items-start justify-between">
                   <div className="space-y-1">
                     <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                      Unmatched Candidates
+                      Other side not found
                     </p>
                     <p className="text-2xl font-semibold">{unmatchedTotal}</p>
                     <p className="text-xs text-muted-foreground">
-                      {unmatchedTotal > 0 ? "review recommended" : "all matched"}
+                      {unmatchedTotal > 0 ? "May count as spending or income" : "Every transfer is matched"}
                     </p>
                   </div>
                   {unmatchedTotal > 0 && (
@@ -97,7 +98,7 @@ export default function TransfersPage() {
               <Tabs defaultValue={unmatchedTotal > 0 ? "unmatched" : "matched"}>
                 <TabsList>
                   <TabsTrigger value="unmatched">
-                    Unmatched ({unmatchedTotal})
+                    Other side not found ({unmatchedTotal})
                   </TabsTrigger>
                   <TabsTrigger value="matched">
                     Matched ({pairs.length})
@@ -108,18 +109,18 @@ export default function TransfersPage() {
                   {unmatchedTotal === 0 ? (
                     <Card>
                       <CardContent className="py-8 text-center text-sm text-muted-foreground">
-                        All transfer candidates were matched. Nothing to review.
+                        Every transfer is matched. There is nothing to do here.
                       </CardContent>
                     </Card>
                   ) : (
                     <Card>
                       <CardHeader>
-                        <CardTitle>Unmatched Transfer Candidates</CardTitle>
+                        <CardTitle>Transfers with only one side</CardTitle>
                       </CardHeader>
                       <CardContent>
                         <p className="mb-4 text-sm text-muted-foreground">
-                          These transactions look like transfers but couldn&apos;t be matched to a
-                          counterpart. They may need manual review or rule adjustments.
+                          These look like transfers between your accounts, but the other side isn&apos;t in
+                          LedgerLift. Usually a statement of the other account is missing.
                         </p>
                         <TransactionTable
                           transactions={unmatchedData.slice(0, 50)}
@@ -136,13 +137,13 @@ export default function TransfersPage() {
                   {pairs.length === 0 ? (
                     <Card>
                       <CardContent className="py-8 text-center text-sm text-muted-foreground">
-                        No matched pairs yet.
+                        No matched transfers yet.
                       </CardContent>
                     </Card>
                   ) : (
                     <Card>
                       <CardHeader>
-                        <CardTitle>Matched Transfer Pairs</CardTitle>
+                        <CardTitle>Matched transfers and card payments</CardTitle>
                       </CardHeader>
                       <CardContent>
                         <div className="overflow-x-auto">
@@ -151,10 +152,9 @@ export default function TransfersPage() {
                               <TableRow>
                                 <TableHead>Date</TableHead>
                                 <TableHead>Amount</TableHead>
-                                <TableHead>From Account</TableHead>
-                                <TableHead>To Account</TableHead>
+                                <TableHead>From</TableHead>
+                                <TableHead>To</TableHead>
                                 <TableHead>Type</TableHead>
-                                <TableHead>Confidence</TableHead>
                               </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -168,13 +168,8 @@ export default function TransfersPage() {
                                     <TableCell className="text-muted-foreground">
                                       {formatDate(fromDate)}
                                       {pair.date1 !== pair.date2 && (
-                                        <span className="ml-1 text-xs text-muted-foreground/60">
-                                          +{Math.abs(
-                                            Math.round(
-                                              (new Date(pair.date2).getTime() - new Date(pair.date1).getTime()) /
-                                                86400000
-                                            )
-                                          )}d
+                                        <span className="ml-1 text-xs text-muted-foreground">
+                                          {dayGap(pair.date1, pair.date2)}
                                         </span>
                                       )}
                                     </TableCell>
@@ -185,13 +180,10 @@ export default function TransfersPage() {
                                     <TableCell>{accountLabel(toAcct)}</TableCell>
                                     <TableCell>
                                       {pair.is_internal_payment ? (
-                                        <Badge variant="secondary">CC Payment</Badge>
+                                        <Badge variant="secondary">Card payment</Badge>
                                       ) : (
                                         <Badge variant="outline">Transfer</Badge>
                                       )}
-                                    </TableCell>
-                                    <TableCell>
-                                      <ConfidenceBadge confidence={pair.confidence} />
                                     </TableCell>
                                   </TableRow>
                                 );

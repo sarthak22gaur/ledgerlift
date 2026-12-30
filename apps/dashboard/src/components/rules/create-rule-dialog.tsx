@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogFooter,
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -23,18 +24,35 @@ import type {
   CategoryRuleEntry,
   OverrideEntry,
 } from "@/lib/schemas";
-import { postJson, refetchAll } from "@/lib/api";
+import { postJson, refetchAll, useApi, type FilterOptions } from "@/lib/api";
+import { categoryChoiceId } from "@/lib/schemas";
+import { escapeText, fromWholeWords, plainText, wholeWords } from "@/lib/patterns";
+import { count } from "@/lib/statements";
+
+/** The transactions someone starts a rule from. */
+export type RuleSource = {
+  description: string;
+  match?: string | null; // text that finds them. Left out, the app is asked for it.
+  needsCategory?: boolean;
+};
 
 export type CreateRuleMode =
-  | { kind: "merchant-rule"; initial?: Partial<MerchantRuleEntry> }
+  | { kind: "merchant-rule"; initial?: Partial<MerchantRuleEntry>; from?: RuleSource }
   | { kind: "category-rule"; initial?: Partial<CategoryRuleEntry> }
-  | { kind: "merchant-override"; initial?: Partial<OverrideEntry> }
-  | { kind: "category-override"; initial?: Partial<OverrideEntry> }
-  | { kind: "counterparty"; initial?: { name?: string } };
+  | { kind: "merchant-override"; initial?: Partial<OverrideEntry>; about?: string }
+  | { kind: "category-override"; initial?: Partial<OverrideEntry>; about?: string }
+  | { kind: "counterparty" };
 
 type Props = {
   mode: CreateRuleMode;
-  trigger?: React.ReactElement;
+  trigger: React.ReactElement;
+};
+
+type FormProps<T> = {
+  onSubmit: (data: T) => void;
+  error: string | null;
+  loading: boolean;
+  onClose: () => void;
 };
 
 function slugify(value: string): string {
@@ -45,199 +63,250 @@ function slugify(value: string): string {
     .slice(0, 64);
 }
 
-function Label({ htmlFor, children }: { htmlFor: string; children: React.ReactNode }) {
+function Field({ label, hint, children }: { label: string; hint?: string; children: (id: string, hintId?: string) => React.ReactNode }) {
+  const id = useId();
+  const hintId = hint ? `${id}-hint` : undefined;
   return (
-    <label htmlFor={htmlFor} className="block text-xs font-medium text-muted-foreground mb-1">
-      {children}
+    <div>
+      <label htmlFor={id} className="mb-1 block text-xs font-medium text-muted-foreground">{label}</label>
+      {children(id, hintId)}
+      {hint && <p id={hintId} className="mt-1 text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+type TextFieldProps = Omit<React.ComponentProps<typeof Input>, "value" | "onChange" | "id"> & {
+  label: string;
+  hint?: string;
+  value: string;
+  onChange: (value: string) => void;
+};
+
+function TextField({ label, hint, value, onChange, ...props }: TextFieldProps) {
+  return (
+    <Field label={label} hint={hint}>
+      {(id, hintId) => <Input id={id} aria-describedby={hintId} value={value} onChange={(e) => onChange(e.target.value)} {...props} />}
+    </Field>
+  );
+}
+
+/** Offers the categories that are in use, but takes any. */
+function CategoryField({ label = "Category", ...props }: Omit<TextFieldProps, "label"> & { label?: string }) {
+  const listId = useId();
+  const categories = useApi<FilterOptions>("/api/filter-options").data?.categories ?? [];
+  return (
+    <>
+      <TextField label={label} list={listId} placeholder="For example Groceries" autoComplete="off" {...props} />
+      <datalist id={listId}>{categories.map((category) => <option key={category} value={category} />)}</datalist>
+    </>
+  );
+}
+
+function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: Record<T, string>; onChange: (value: T) => void }) {
+  return (
+    <Field label={label}>
+      {(id) => (
+        <Select value={value} onValueChange={(v) => onChange(v as T)} items={options}>
+          <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {(Object.entries(options) as [T, string][]).map(([key, text]) => <SelectItem key={key} value={key}>{text}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      )}
+    </Field>
+  );
+}
+
+function MoreOptions({ children }: { children: React.ReactNode }) {
+  return (
+    <details>
+      <summary className="w-fit cursor-pointer rounded-sm text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">More options</summary>
+      <div className="mt-3 space-y-3">{children}</div>
+    </details>
+  );
+}
+
+function PriorityField({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) {
+  return (
+    <TextField label="Importance" hint="If several rules fit, the one with the highest number is used." type="number" value={value} onChange={onChange} placeholder={placeholder} />
+  );
+}
+
+function PatternCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+      <input type="checkbox" className="size-4 accent-primary" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      The text is a search pattern (regular expression)
     </label>
   );
 }
 
-function MerchantRuleForm({
-  initial,
-  onSubmit,
-  error,
-  loading,
-  onClose,
-}: {
-  initial?: Partial<MerchantRuleEntry>;
-  onSubmit: (data: MerchantRuleEntry) => void;
-  error: string | null;
-  loading: boolean;
-  onClose: () => void;
-}) {
-  const [canonicalMerchant, setCanonicalMerchant] = useState(
-    initial?.canonical_merchant ?? ""
+function FormEnd({ error, loading, onClose, disabled }: { error: string | null; loading: boolean; onClose: () => void; disabled?: boolean }) {
+  return (
+    <>
+      {error && <p role="alert" className="break-words rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose} disabled={loading}>Cancel</Button>
+        <Button type="submit" disabled={loading || disabled}>{loading ? "Saving…" : "Save"}</Button>
+      </DialogFooter>
+    </>
   );
-  const [matchType, setMatchType] = useState<"regex" | "contains" | "prefix" | "exact">(
-    initial?.match?.type ?? "contains"
+}
+
+type Preview = {
+  priority: number;
+  count: number;
+  similar: number;
+  changed: number;
+  renamed: number;
+  examples: { description: string; category: string | null; merchant: string | null; count: number }[];
+  more: number;
+};
+
+/** What a rule would do, asked again after each change of it. */
+function usePreview(draft: object | null) {
+  const key = draft && JSON.stringify(draft);
+  const [answer, setAnswer] = useState<{ key: string; preview?: Preview; error?: string } | null>(null);
+  useEffect(() => {
+    if (!key) return;
+    let current = true;
+    const timer = setTimeout(async () => {
+      let next: { key: string; preview?: Preview; error?: string };
+      try {
+        next = { key, preview: await postJson<Preview>("/api/rules/merchants/preview", JSON.parse(key)) };
+      } catch (e) {
+        next = { key, error: e instanceof Error ? e.message : "This rule couldn't be checked." };
+      }
+      if (current) setAnswer(next);
+    }, 300);
+    return () => { current = false; clearTimeout(timer); };
+  }, [key]);
+  return key && answer?.key === key ? answer : null;
+}
+
+function PreviewBox({ preview }: { preview: Preview }) {
+  if (!preview.count) return <p>No transaction fits yet. The rule will wait for future ones, or you can try fewer words.</p>;
+  const effects = [
+    preview.renamed > 0 && `the merchant name of ${preview.renamed.toLocaleString("en-US")}`,
+    preview.changed > 0 && `the category of ${preview.changed.toLocaleString("en-US")}`,
+  ].filter(Boolean);
+  return (
+    <>
+      <p className="font-medium">
+        This rule covers {count(preview.count, "transaction")}{effects.length > 0 && `. It changes ${effects.join(" and ")}`}.
+      </p>
+      <ul className="mt-1.5 space-y-1 text-xs text-muted-foreground">
+        {preview.examples.map((example) => (
+          <li key={`${example.description}/${example.category}/${example.merchant}`} className="flex items-baseline justify-between gap-3">
+            <span className="min-w-0 break-words">{example.description}{(example.merchant || example.category) && ` (now ${[example.merchant, example.category].filter(Boolean).join(", ")})`}</span>
+            <span className="shrink-0 tabular-nums">{example.count > 1 && `${example.count.toLocaleString("en-US")}×`}</span>
+          </li>
+        ))}
+      </ul>
+      {preview.more > 0 && <p className="mt-1 text-xs text-muted-foreground">and {preview.more.toLocaleString("en-US")} more</p>}
+      {preview.similar > 0 && <p className="mt-1.5 text-xs text-muted-foreground">{preview.similar.toLocaleString("en-US")} of them only look similar to your text.</p>}
+    </>
   );
-  const [matchPattern, setMatchPattern] = useState(initial?.match?.pattern ?? "");
+}
+
+const FITS = {
+  words: "Whole words",
+  contains: "Anywhere, also inside other words",
+  prefix: "At the start of the description",
+  exact: "The description is exactly this text",
+  regex: "Search pattern (regular expression)",
+};
+
+function MerchantRuleForm({ initial, from, onSubmit, ...end }: FormProps<MerchantRuleEntry> & { initial?: Partial<MerchantRuleEntry>; from?: RuleSource }) {
+  const saved = initial?.match;
+  const savedWords = saved?.type === "regex" ? fromWholeWords(saved.pattern) : null;
+  const [merchant, setMerchant] = useState(initial?.canonical_merchant ?? "");
+  const [fit, setFit] = useState<keyof typeof FITS>(savedWords !== null ? "words" : saved?.type ?? "words");
+  const [text, setText] = useState(savedWords ?? saved?.pattern ?? from?.match ?? "");
   const [category, setCategory] = useState(initial?.category ?? "");
   const [subcategory, setSubcategory] = useState(initial?.subcategory ?? "");
-  const [priority, setPriority] = useState(String(initial?.priority ?? 50));
-  const [id, setId] = useState(initial?.id ?? "");
+  const [priority, setPriority] = useState(initial?.priority === undefined ? "" : String(initial.priority));
+
+  const match: MerchantRuleEntry["match"] = fit === "words" ? { type: "regex", pattern: wholeWords(text.trim()) } : { type: fit, pattern: text };
+  const checked = usePreview(text.trim() ? {
+    match,
+    ...(merchant.trim() ? { merchant: merchant.trim() } : {}),
+    ...(category.trim() ? { category: category.trim() } : {}),
+    ...(priority ? { priority: Number(priority) } : {}),
+    ...(initial?.rule_id !== undefined ? { rule_id: initial.rule_id } : {}),
+    ...(from ? { group: from.description } : {}),
+  } : null);
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const computedId = id.trim() || slugify(canonicalMerchant) || slugify(matchPattern);
+    if (!checked?.preview) return;
     onSubmit({
       ...(initial?.rule_id !== undefined ? { rule_id: initial.rule_id } : {}),
-      id: computedId,
-      priority: Number(priority) || 50,
-      match: { type: matchType, pattern: matchPattern },
-      canonical_merchant: canonicalMerchant,
-      ...(category ? { category } : {}),
-      ...(subcategory ? { subcategory } : {}),
+      id: initial?.id ?? (slugify(merchant) || `rule-${Date.now()}`),
+      priority: checked.preview.priority,
+      match,
+      canonical_merchant: merchant.trim(),
+      ...(category.trim() ? { category: category.trim() } : {}),
+      ...(subcategory.trim() ? { subcategory: subcategory.trim() } : {}),
     });
   }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
-      <div>
-        <Label htmlFor="canonical_merchant">Canonical merchant *</Label>
-        <Input
-          id="canonical_merchant"
-          value={canonicalMerchant}
-          onChange={(e) => setCanonicalMerchant(e.target.value)}
-          placeholder="e.g. Whole Foods"
-          required
-        />
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <div>
-          <Label htmlFor="match_type">Match type *</Label>
-          <Select value={matchType} onValueChange={(v) => setMatchType(v as typeof matchType)}>
-            <SelectTrigger id="match_type" className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="contains">contains</SelectItem>
-              <SelectItem value="exact">exact</SelectItem>
-              <SelectItem value="prefix">prefix</SelectItem>
-              <SelectItem value="regex">regex</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div>
-          <Label htmlFor="priority">Priority</Label>
-          <Input
-            id="priority"
-            type="number"
-            value={priority}
-            onChange={(e) => setPriority(e.target.value)}
-            placeholder="50"
-          />
-        </div>
-      </div>
-      <div>
-        <Label htmlFor="match_pattern">Match pattern *</Label>
-        <Input
-          id="match_pattern"
-          value={matchPattern}
-          onChange={(e) => setMatchPattern(e.target.value)}
-          placeholder="e.g. WHOLEFDS or WFM"
-          required
-        />
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <div>
-          <Label htmlFor="category">Category</Label>
-          <Input
-            id="category"
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            placeholder="e.g. Groceries"
-          />
-        </div>
-        <div>
-          <Label htmlFor="subcategory">Subcategory</Label>
-          <Input
-            id="subcategory"
-            value={subcategory}
-            onChange={(e) => setSubcategory(e.target.value)}
-            placeholder="optional"
-          />
-        </div>
-      </div>
-      <div>
-        <Label htmlFor="rule_id">Rule ID (auto-generated if blank)</Label>
-        <Input
-          id="rule_id"
-          value={id}
-          onChange={(e) => setId(e.target.value)}
-          placeholder={slugify(canonicalMerchant) || "auto"}
-        />
-      </div>
-      {error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
+      <TextField
+        label={fit === "regex" ? "If the description fits this pattern" : "If the description has this text"}
+        value={text} onChange={setText} placeholder="For example whole foods" required spellCheck={false}
+      />
+      <TextField label="Merchant name" value={merchant} onChange={setMerchant} placeholder="For example Whole Foods" required />
+      <CategoryField label={from?.needsCategory ? "Category" : "Category (optional)"} value={category} onChange={setCategory} required={from?.needsCategory} />
+      <MoreOptions>
+        <Choice label="Where the text has to be" value={fit} options={FITS} onChange={setFit} />
+        <TextField label="Subcategory" value={subcategory} onChange={setSubcategory} />
+        <PriorityField value={priority} onChange={setPriority} placeholder={checked?.preview ? String(checked.preview.priority) : ""} />
+      </MoreOptions>
+      {text.trim() && (
+        <div role="status" className="min-h-14 rounded-lg bg-muted/50 px-3 py-2 text-sm">
+          {checked?.preview ? <PreviewBox preview={checked.preview} /> : checked?.error ? <p className="text-destructive">{checked.error}</p> : <p className="text-muted-foreground">Looking for transactions…</p>}
         </div>
       )}
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={loading}>
-          {loading ? "Saving…" : "Save rule"}
-        </Button>
-      </DialogFooter>
+      <FormEnd {...end} disabled={!checked?.preview && !!text.trim()} />
     </form>
   );
 }
 
-function CategoryRuleForm({
-  initial,
-  onSubmit,
-  error,
-  loading,
-  onClose,
-}: {
-  initial?: Partial<CategoryRuleEntry>;
-  onSubmit: (data: CategoryRuleEntry) => void;
-  error: string | null;
-  loading: boolean;
-  onClose: () => void;
-}) {
-  const [id, setId] = useState(initial?.id ?? "");
+const WAYS = { "": "In or out", debit: "Money out", credit: "Money in" };
+
+function CategoryRuleForm({ initial, onSubmit, ...end }: FormProps<CategoryRuleEntry> & { initial?: Partial<CategoryRuleEntry> }) {
+  const savedPattern = initial?.when?.description_regex ?? "";
+  const [isPattern, setIsPattern] = useState(plainText(savedPattern) === null);
+  const [text, setText] = useState(plainText(savedPattern) ?? savedPattern);
   const [priority, setPriority] = useState(String(initial?.priority ?? 50));
-  const [merchants, setMerchants] = useState(
-    (initial?.when?.merchant_normalized ?? []).join(", ")
-  );
-  const [descRegex, setDescRegex] = useState(initial?.when?.description_regex ?? "");
-  const [direction, setDirection] = useState<"debit" | "credit" | "">(
-    initial?.when?.direction ?? ""
-  );
+  const [merchants, setMerchants] = useState((initial?.when?.merchant_normalized ?? []).join(", "));
+  const [direction, setDirection] = useState<keyof typeof WAYS>(initial?.when?.direction ?? "");
   const [category, setCategory] = useState(initial?.assign?.category ?? "");
   const [subcategory, setSubcategory] = useState(initial?.assign?.subcategory ?? "");
-  const [confidence, setConfidence] = useState(
-    String(initial?.assign?.confidence ?? "")
-  );
+  const [confidence, setConfidence] = useState(String(initial?.assign?.confidence ?? ""));
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const merchantList = merchants
-      .split(",")
-      .map((m) => m.trim())
-      .filter(Boolean);
-    const computedId = id.trim() || slugify(category) || `cat-rule-${Date.now()}`;
+    const merchantList = merchants.split(",").map((m) => m.trim()).filter(Boolean);
     // Conditions this form has no fields for.
     const { transaction_type, institution, account_name } = initial?.when ?? {};
     onSubmit({
       ...(initial?.rule_id !== undefined ? { rule_id: initial.rule_id } : {}),
-      id: computedId,
-      priority: Number(priority) || 50,
+      id: initial?.id ?? (slugify(category) || `rule-${Date.now()}`),
+      priority: priority ? Number(priority) : 50,
       when: {
         ...(transaction_type ? { transaction_type } : {}),
         ...(institution ? { institution } : {}),
         ...(account_name ? { account_name } : {}),
         ...(merchantList.length > 0 ? { merchant_normalized: merchantList } : {}),
-        ...(descRegex ? { description_regex: descRegex } : {}),
+        ...(text ? { description_regex: isPattern ? text : escapeText(text) } : {}),
         ...(direction ? { direction } : {}),
       },
       assign: {
-        category,
-        ...(subcategory ? { subcategory } : {}),
+        category: category.trim(),
+        ...(subcategory.trim() ? { subcategory: subcategory.trim() } : {}),
         ...(confidence ? { confidence: Number(confidence) } : {}),
       },
     });
@@ -245,124 +314,25 @@ function CategoryRuleForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
-      <div>
-        <Label htmlFor="cat_category">Assign category *</Label>
-        <Input
-          id="cat_category"
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-          placeholder="e.g. Dining"
-          required
-        />
-      </div>
-      <div>
-        <Label htmlFor="cat_subcategory">Assign subcategory</Label>
-        <Input
-          id="cat_subcategory"
-          value={subcategory}
-          onChange={(e) => setSubcategory(e.target.value)}
-          placeholder="optional"
-        />
-      </div>
-      <div>
-        <Label htmlFor="cat_merchants">
-          When merchant is (comma-separated)
-        </Label>
-        <Input
-          id="cat_merchants"
-          value={merchants}
-          onChange={(e) => setMerchants(e.target.value)}
-          placeholder="e.g. Whole Foods, Target"
-        />
-      </div>
-      <div>
-        <Label htmlFor="cat_desc_regex">When description matches regex</Label>
-        <Input
-          id="cat_desc_regex"
-          value={descRegex}
-          onChange={(e) => setDescRegex(e.target.value)}
-          placeholder="e.g. PAYROLL|DIRECT DEP"
-        />
-      </div>
-      <div className="grid grid-cols-3 gap-2">
-        <div>
-          <Label htmlFor="cat_direction">Direction</Label>
-          <Select value={direction} onValueChange={(v) => setDirection(v as "debit" | "credit" | "")}>
-            <SelectTrigger id="cat_direction" className="w-full">
-              <SelectValue placeholder="any" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="">any</SelectItem>
-              <SelectItem value="debit">debit</SelectItem>
-              <SelectItem value="credit">credit</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div>
-          <Label htmlFor="cat_priority">Priority</Label>
-          <Input
-            id="cat_priority"
-            type="number"
-            value={priority}
-            onChange={(e) => setPriority(e.target.value)}
-            placeholder="50"
-          />
-        </div>
-        <div>
-          <Label htmlFor="cat_confidence">Confidence</Label>
-          <Input
-            id="cat_confidence"
-            type="number"
-            min="0"
-            max="1"
-            step="0.1"
-            value={confidence}
-            onChange={(e) => setConfidence(e.target.value)}
-            placeholder="0.9"
-          />
-        </div>
-      </div>
-      <div>
-        <Label htmlFor="cat_id">Rule ID (auto-generated if blank)</Label>
-        <Input
-          id="cat_id"
-          value={id}
-          onChange={(e) => setId(e.target.value)}
-          placeholder={slugify(category) || "auto"}
-        />
-      </div>
-      {error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
-        </div>
-      )}
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={loading}>
-          {loading ? "Saving…" : "Save rule"}
-        </Button>
-      </DialogFooter>
+      <TextField label="If the merchant is one of" hint="Separate several with commas." value={merchants} onChange={setMerchants} placeholder="For example Whole Foods, Target" />
+      <TextField label={isPattern ? "And the description fits this pattern" : "And the description has this text"} value={text} onChange={setText} placeholder="For example payroll" spellCheck={false} />
+      <Choice label="And the money goes" value={direction} options={WAYS} onChange={setDirection} />
+      <CategoryField value={category} onChange={setCategory} required />
+      <MoreOptions>
+        <PatternCheckbox checked={isPattern} onChange={setIsPattern} />
+        <TextField label="Subcategory" value={subcategory} onChange={setSubcategory} />
+        <PriorityField value={priority} onChange={setPriority} placeholder="50" />
+        <TextField label="How sure this rule is, from 0 to 1" hint="Below 0.8, its transactions are listed under Check categories." type="number" min="0" max="1" step="any" value={confidence} onChange={setConfidence} placeholder="0.9" />
+      </MoreOptions>
+      <FormEnd {...end} />
     </form>
   );
 }
 
-function OverrideForm({
-  initial,
-  onSubmit,
-  error,
-  loading,
-  onClose,
-}: {
-  initial?: Partial<OverrideEntry>;
-  onSubmit: (data: OverrideEntry) => void;
-  error: string | null;
-  loading: boolean;
-  onClose: () => void;
-}) {
-  const [id, setId] = useState(initial?.id ?? "");
-  const [pattern, setPattern] = useState(initial?.pattern ?? "");
+function OverrideForm({ kind, initial, about, onSubmit, ...end }: FormProps<OverrideEntry> & { kind: "merchant" | "category"; initial?: Partial<OverrideEntry>; about?: string }) {
+  const savedPattern = initial?.pattern ?? "";
+  const [isPattern, setIsPattern] = useState(plainText(savedPattern) === null);
+  const [text, setText] = useState(plainText(savedPattern) ?? savedPattern);
   const [transactionId, setTransactionId] = useState(initial?.transaction_id ?? "");
   const [merchant, setMerchant] = useState(initial?.merchant ?? "");
   const [category, setCategory] = useState(initial?.category ?? "");
@@ -370,174 +340,93 @@ function OverrideForm({
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const computedId =
-      id.trim() ||
-      slugify(merchant || category) ||
-      `override-${Date.now()}`;
     onSubmit({
-      id: computedId,
-      ...(pattern ? { pattern } : {}),
-      ...(transactionId ? { transaction_id: transactionId } : {}),
-      ...(merchant ? { merchant } : {}),
-      ...(category ? { category } : {}),
-      ...(subcategory ? { subcategory } : {}),
+      // An entry with the same ID would be replaced, which is right only for the same transaction.
+      id: initial?.id ?? (kind === "category" && transactionId.trim() ? categoryChoiceId(transactionId.trim()) : `${slugify(merchant || category) || "correction"}-${Date.now()}`),
+      ...(text ? { pattern: isPattern ? text : escapeText(text) } : {}),
+      ...(transactionId.trim() ? { transaction_id: transactionId.trim() } : {}),
+      ...(merchant.trim() ? { merchant: merchant.trim() } : {}),
+      ...(category.trim() ? { category: category.trim() } : {}),
+      ...(subcategory.trim() ? { subcategory: subcategory.trim() } : {}),
     });
   }
 
+  const which = (
+    <TextField
+      label={isPattern ? "If the description fits this pattern" : "If the description has this text"} value={text} onChange={setText}
+      placeholder="For example whole foods" required={!transactionId} spellCheck={false}
+    />
+  );
+  const reference = <TextField label="Only for the transaction with this ID" value={transactionId} onChange={setTransactionId} spellCheck={false} />;
+  const merchantField = (
+    <TextField
+      label={kind === "merchant" ? "Merchant name" : "Merchant name (optional)"} value={merchant} onChange={setMerchant} placeholder="For example Whole Foods"
+      required={kind === "merchant" && (!initial?.id || !!initial.merchant)}
+    />
+  );
+  const categoryField = (
+    <CategoryField
+      label={kind === "category" ? "Category" : "Category (optional)"} value={category} onChange={setCategory}
+      required={kind === "category" && (!initial?.id || !!initial.category)}
+    />
+  );
+
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
-      <p className="text-xs text-muted-foreground">
-        Requires at least one of: pattern or transaction ID; and at least one of: merchant, category, subcategory.
-      </p>
-      <div>
-        <Label htmlFor="ov_pattern">Pattern (regex)</Label>
-        <Input
-          id="ov_pattern"
-          value={pattern}
-          onChange={(e) => setPattern(e.target.value)}
-          placeholder="e.g. AMAZON.*PRIME"
-        />
-      </div>
-      <div>
-        <Label htmlFor="ov_txn_id">Transaction ID (exact match)</Label>
-        <Input
-          id="ov_txn_id"
-          value={transactionId}
-          onChange={(e) => setTransactionId(e.target.value)}
-          placeholder="txn_abc123…"
-        />
-      </div>
-      <div>
-        <Label htmlFor="ov_merchant">Override merchant</Label>
-        <Input
-          id="ov_merchant"
-          value={merchant}
-          onChange={(e) => setMerchant(e.target.value)}
-          placeholder="e.g. Amazon"
-        />
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <div>
-          <Label htmlFor="ov_category">Override category</Label>
-          <Input
-            id="ov_category"
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            placeholder="e.g. Shopping"
-          />
-        </div>
-        <div>
-          <Label htmlFor="ov_subcategory">Override subcategory</Label>
-          <Input
-            id="ov_subcategory"
-            value={subcategory}
-            onChange={(e) => setSubcategory(e.target.value)}
-            placeholder="optional"
-          />
-        </div>
-      </div>
-      <div>
-        <Label htmlFor="ov_id">Override ID (auto-generated if blank)</Label>
-        <Input
-          id="ov_id"
-          value={id}
-          onChange={(e) => setId(e.target.value)}
-          placeholder="auto"
-        />
-      </div>
-      {error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
-        </div>
-      )}
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={loading}>
-          {loading ? "Saving…" : "Save override"}
-        </Button>
-      </DialogFooter>
+      {!about && !initial?.transaction_id && which}
+      {!about && initial?.transaction_id && reference}
+      {kind === "merchant" ? merchantField : categoryField}
+      <MoreOptions>
+        {(about || initial?.transaction_id) && which}
+        {!initial?.transaction_id && reference}
+        <PatternCheckbox checked={isPattern} onChange={setIsPattern} />
+        {kind === "merchant" ? categoryField : merchantField}
+        <TextField label="Subcategory" value={subcategory} onChange={setSubcategory} />
+      </MoreOptions>
+      <FormEnd {...end} />
     </form>
   );
 }
 
-function CounterpartyForm({
-  initial,
-  onSubmit,
-  error,
-  loading,
-  onClose,
-}: {
-  initial?: { name?: string };
-  onSubmit: (name: string) => void;
-  error: string | null;
-  loading: boolean;
-  onClose: () => void;
-}) {
-  const [name, setName] = useState(initial?.name ?? "");
-
-  function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    onSubmit(name);
-  }
-
+function CounterpartyForm({ onSubmit, ...end }: FormProps<{ name: string }>) {
+  const [name, setName] = useState("");
   return (
-    <form onSubmit={handleSubmit} className="space-y-3">
-      <div>
-        <Label htmlFor="cp_name">Counterparty name *</Label>
-        <Input
-          id="cp_name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="e.g. Venmo Transfer"
-          required
-        />
-      </div>
-      {error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
-        </div>
-      )}
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={loading}>
-          {loading ? "Saving…" : "Save counterparty"}
-        </Button>
-      </DialogFooter>
+    <form onSubmit={(e) => { e.preventDefault(); onSubmit({ name: name.trim() }); }} className="space-y-3">
+      <TextField label="Merchant name of these payments" value={name} onChange={setName} placeholder="As shown under Transactions" required />
+      <FormEnd {...end} />
     </form>
   );
 }
 
-function dialogTitle(mode: CreateRuleMode): string {
+/** Asks the app which text finds a transaction, if nobody has yet. */
+function MerchantRuleLoader({ from, ...props }: React.ComponentProps<typeof MerchantRuleForm>) {
+  const ask = !!from && from.match === undefined;
+  const { data, error } = useApi<{ text: string | null }>(ask ? `/api/rules/merchants/suggestion?${new URLSearchParams({ description: from.description })}` : null);
+  if (ask && !data && !error) return <p role="status" className="text-sm text-muted-foreground">Loading…</p>;
+  return <MerchantRuleForm {...props} from={from && { ...from, match: from.match ?? data?.text }} />;
+}
+
+const ENDPOINTS: Record<CreateRuleMode["kind"], string> = {
+  "merchant-rule": "/api/rules/merchants",
+  "category-rule": "/api/rules/categories",
+  "merchant-override": "/api/rules/merchant-overrides",
+  "category-override": "/api/rules/category-overrides",
+  counterparty: "/api/rules/counterparties",
+};
+
+function heading(mode: CreateRuleMode): { title: string; text: string } {
+  const start = "initial" in mode && mode.initial?.id ? "Edit" : "New";
   switch (mode.kind) {
     case "merchant-rule":
-      return "New merchant rule";
+      return { title: `${start} merchant rule`, text: "Names a merchant, and gives it a category. It also covers future statements." };
     case "category-rule":
-      return "New category rule";
+      return { title: `${start} category rule`, text: "Gives a category to every transaction that fits all of this." };
     case "merchant-override":
-      return "New merchant override";
     case "category-override":
-      return "New category override";
+      if (mode.about) return { title: mode.kind === "merchant-override" ? "Change the merchant" : "Set the category", text: `Only for ${mode.about}.` };
+      return { title: `${start} correction`, text: "A correction always wins over the rules." };
     case "counterparty":
-      return "New internal counterparty";
-  }
-}
-
-function apiEndpoint(kind: CreateRuleMode["kind"]): string {
-  switch (kind) {
-    case "merchant-rule":
-      return "/api/rules/merchants";
-    case "category-rule":
-      return "/api/rules/categories";
-    case "merchant-override":
-      return "/api/rules/merchant-overrides";
-    case "category-override":
-      return "/api/rules/category-overrides";
-    case "counterparty":
-      return "/api/rules/counterparties";
+      return { title: "Add an account of yours", text: "For an account whose statements you don't add here. LedgerLift then treats payments to and from it as transfers and looks for the other side." };
   }
 }
 
@@ -546,84 +435,42 @@ export function CreateRuleDialog({ mode, trigger }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  function handleClose() {
-    setOpen(false);
+  function handleOpenChange(next: boolean) {
+    if (loading) return;
+    setOpen(next);
     setError(null);
   }
 
-  async function submitToApi(body: unknown) {
+  async function submit(body: unknown) {
     setLoading(true);
     setError(null);
     try {
-      await postJson(apiEndpoint(mode.kind), body);
-      handleClose();
+      await postJson(ENDPOINTS[mode.kind], body);
+      setOpen(false);
       void refetchAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unknown error");
+      setError(e instanceof Error ? e.message : "This couldn't be saved. Please try again.");
     } finally {
       setLoading(false);
     }
   }
 
-  const defaultTrigger = (
-    <Button variant="outline" size="sm">
-      New
-    </Button>
-  );
+  const form = { onSubmit: submit, error, loading, onClose: () => handleOpenChange(false) };
+  const { title, text } = heading(mode);
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={trigger ?? defaultTrigger} />
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogTrigger render={trigger} />
       <DialogContent className="sm:max-w-lg" showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle>{dialogTitle(mode)}</DialogTitle>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription className="break-words">{text}</DialogDescription>
         </DialogHeader>
-
-        {mode.kind === "merchant-rule" && (
-          <MerchantRuleForm
-            initial={mode.initial}
-            onSubmit={(data) => submitToApi(data)}
-            error={error}
-            loading={loading}
-            onClose={handleClose}
-          />
-        )}
-        {mode.kind === "category-rule" && (
-          <CategoryRuleForm
-            initial={mode.initial}
-            onSubmit={(data) => submitToApi(data)}
-            error={error}
-            loading={loading}
-            onClose={handleClose}
-          />
-        )}
-        {mode.kind === "merchant-override" && (
-          <OverrideForm
-            initial={mode.initial}
-            onSubmit={(data) => submitToApi(data)}
-            error={error}
-            loading={loading}
-            onClose={handleClose}
-          />
-        )}
-        {mode.kind === "category-override" && (
-          <OverrideForm
-            initial={mode.initial}
-            onSubmit={(data) => submitToApi(data)}
-            error={error}
-            loading={loading}
-            onClose={handleClose}
-          />
-        )}
-        {mode.kind === "counterparty" && (
-          <CounterpartyForm
-            initial={mode.initial}
-            onSubmit={(name) => submitToApi({ name })}
-            error={error}
-            loading={loading}
-            onClose={handleClose}
-          />
-        )}
+        {mode.kind === "merchant-rule" && <MerchantRuleLoader initial={mode.initial} from={mode.from} {...form} />}
+        {mode.kind === "category-rule" && <CategoryRuleForm initial={mode.initial} {...form} />}
+        {mode.kind === "merchant-override" && <OverrideForm kind="merchant" initial={mode.initial} about={mode.about} {...form} />}
+        {mode.kind === "category-override" && <OverrideForm kind="category" initial={mode.initial} about={mode.about} {...form} />}
+        {mode.kind === "counterparty" && <CounterpartyForm {...form} />}
       </DialogContent>
     </Dialog>
   );

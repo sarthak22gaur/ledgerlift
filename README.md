@@ -39,12 +39,14 @@ To update, close the app and run the same line again. `uv tool upgrade` doesn't 
 
 ### Add statements
 
-Open **Statements** in the app and drop your PDF and CSV files on the page, or click **Choose files**. LedgerLift finds out which bank and account each file belongs to, checks its balances, and shows what it would add. Nothing is saved until you click **Import**.
+Drop your PDF and CSV files on **Home** or **Statements** in the app, or click **Choose files**. LedgerLift finds out which bank and account each file belongs to, checks its balances, and shows what it would add. Nothing is saved until you click **Import**.
 
 It only asks when it can't be sure:
 
 - **Which account is this?** You have an account of that kind already, but the file has another number or none.
 - **Are these the same purchase?** Two exports cover the same days, and a purchase in both looks slightly different.
+
+To look around first, choose **Try sample data** on the first screen. It opens a made-up ledger in a folder of its own, and your data is not touched. To copy a ledger from another folder, choose **Bring over a ledger**.
 
 Files that can't be read say why and change nothing. You can close the app at any time; files you haven't imported yet are still there next time.
 
@@ -65,7 +67,7 @@ A checkout keeps its files in `data/`. A `.env` file in the checkout can choose 
 
 ## Commands
 
-Everything the app does with statements can also be done with commands. Close the app first (Ctrl+C in its Terminal window), because only one program can change the ledger at a time.
+Everything the app does with statements can also be done with commands. Close the app first (**Settings → About**, or Ctrl+C in its Terminal window), because only one program can change the ledger at a time.
 
 ### Full pipeline
 
@@ -167,12 +169,14 @@ ledgerlift rules export-yaml --out /path/to/backup/dir
 ### backup-zip and restore — Back up the whole ledger
 
 ```bash
-# Zip the database and your statement files (defaults to the Desktop)
+# Zip the database and your statement files (defaults to the Desktop; never replaces a file)
 ledgerlift backup-zip --out /path/to/backups
 
 # Check a backup, show what it holds, then swap it in after you confirm
 ledgerlift restore /path/to/backups/ledgerlift-backup-2026-01-31.zip
 ```
+
+The app does the same under **Settings → Backup**.
 
 `restore` keeps the ledger it replaces. It works on LedgerLift's own folder, so it is unavailable when `LEDGERLIFT_DB` or `LEDGERLIFT_VAULT` is set, or when running from a source checkout.
 
@@ -213,7 +217,7 @@ ledgerlift                                  # start it and open the browser
 ledgerlift app --no-browser --port 9000     # choose a port, and don't open the browser
 ```
 
-The app uses port 8437, or the next free one. If it is already running, `ledgerlift` opens it. It runs until you press Ctrl+C.
+The app uses port 8437, or the next free one. If it is already running, `ledgerlift` opens it. It runs until you press Ctrl+C or choose **Settings → About → Close LedgerLift**.
 
 When you change a rule or a category, the app updates every affected transaction and total by itself.
 
@@ -226,6 +230,8 @@ For each imported file, the Statements page shows its period, its number of tran
 - **Change account** — move it to another account, or to a new one. Later files with the same number go there too.
 - **Read this file again** — for example after an update. If that fails, the earlier data stays.
 - **Remove** — take it out of the ledger. The file moves to the `removed` folder and is not deleted. A copy that is still in the drop folder is left out from then on. To bring the statement back, add the file in the app, or run `ledgerlift intake` and confirm it.
+
+A grid shows which months of each account have a statement and which are missing. A missing statement is shown in the month it would have closed in, once the bank has had a week to publish it.
 
 The **Accounts** tab has the name, the numbers and the opening and closing dates of each account. An account can have several numbers, for example after a card was replaced, and you can have several accounts of the same kind.
 
@@ -249,7 +255,7 @@ Earlier versions could also save dates with the wrong year in a file that crosse
 
 ### Using your own proxy
 
-The app only listens on this computer. If you put your own proxy in front of it, such as Tailscale Serve, list the proxy's hostname in `settings.json`. The file is in the LedgerLift folder (`data/state/` in a checkout), and changes apply at once:
+The app only listens on this computer. If you put your own proxy in front of it, such as Tailscale Serve, add the proxy's hostname under **Settings → About → Other addresses**. It is saved in `settings.json` in the LedgerLift folder (`data/state/` in a checkout), which you can also edit by hand:
 
 ```json
 {"allowed_addresses": ["my-mac.example.ts.net"]}
@@ -259,20 +265,23 @@ A plain name means the default port; write `name:8443` for another one. **Anyone
 
 ### Pages
 
-| Page | URL | Description |
-|------|-----|-------------|
-| Overview | `/` | KPI cards, cashflow chart, category breakdown, top merchants |
-| Monthly Overview | `/monthly` | Spending of one month by category, compared with earlier months |
-| Transactions | `/transactions` | Searchable, filterable transaction table with pagination |
-| Calendar | `/calendar` | Spending or net cashflow by year, month and day |
-| Categories | `/categories` | Category spending breakdown with chart and table |
-| Merchants | `/merchants` | Merchant spending ranked by total |
-| Statements | `/statements` | Add statements, see what is imported, and edit accounts |
-| Accounts | `/accounts` | Institution/account summaries with net flow |
-| Categorization | `/review/categorization` | Categorized transactions worth a second look |
-| Unresolved | `/review/unresolved` | Uncategorized transactions for review |
-| Transfers | `/review/transfers` | Matched transfer pairs and candidates |
-| Rules | `/rules` | Merchant and category rules editor |
+| Section | Page | URL | Description |
+|------|------|-----|-------------|
+| Home | | `/` | Missing statements, what needs attention, totals, cashflow, categories and top merchants |
+| Transactions | | `/transactions` | Searchable, filterable transaction table |
+| Spending | Month | `/monthly` | One month by category, compared with earlier months |
+| | Categories | `/categories` | Spending by category |
+| | Merchants | `/merchants` | Merchants ranked by total |
+| | Calendar | `/calendar` | Spending or net cashflow by year, month and day |
+| Statements | Statements | `/statements` | Add statements, and see which months and balances are covered |
+| | Accounts | `/accounts` | Edit accounts, and see what went in and out of each |
+| Review | Uncategorized | `/review/unresolved` | Transactions without a category, and merchants without a rule, grouped by description. A rule shows what it covers before it is saved |
+| | Check categories | `/review/categorization` | Categorized transactions worth a second look |
+| | Transfers | `/review/transfers` | Matched transfer pairs and candidates |
+| Settings | Rules | `/rules` | Merchant and category rules, with export and import |
+| | Data | `/settings` | Export transactions, check the drop folder, reprocess everything, and see where the data is |
+| | Backup | `/settings/backup` | Download a backup, or restore one |
+| | About | `/settings/about` | Version, log, other addresses, and closing the app |
 
 ### Stack
 
@@ -345,7 +354,7 @@ After parsing, the `enrich` step applies rules-based merchant normalization and 
 
 ### How it works
 
-1. **Manual overrides** (highest priority) — match by transaction ID or description pattern
+1. **Manual overrides** (highest priority) — match by transaction ID or description pattern. One for a single transaction goes before patterns, and your latest category for it before everything else
 2. **Merchant rules** — regex/contains/prefix/exact match on cleaned descriptions → sets `merchant_normalized` and optionally `category_normalized`
 3. **Category rules** — match on merchant, description, transaction type, direction, institution → sets `category_normalized`
 4. **Fuzzy matching** — rapidfuzz token_set_ratio against known merchants
@@ -358,7 +367,7 @@ Rules and accounts live in the SQLite database (`data/state/ledgerlift.sqlite`),
 
 Accounts, with their names, numbers and opening and closing dates, are in the `accounts` and `account_numbers` tables. Edit them in the app under Statements → Accounts, or import a YAML file with `ledgerlift accounts import [PATH]`.
 
-The preferred way to add or edit merchant/category rules is the app's Rules page. After editing them with SQL instead, run `ledgerlift enrich --force`.
+The preferred way to add or edit merchant/category rules is the app, under Settings → Rules. **Import rules** there replaces the kinds of rules a file has, and shows what would change first. `ledgerlift rules import` with a single file adds to them, and skips the ones you already have. After editing them with SQL instead, run `ledgerlift enrich --force`.
 
 To export the current DB rule state to YAML (for backup or private versioning):
 

@@ -1,15 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, EllipsisVertical } from "lucide-react";
+import { EllipsisVertical } from "lucide-react";
 import { Balance } from "@/components/statements/balance";
+import { MonthGrid } from "@/components/statements/month-grid";
 import { ChangeAccountDialog, RemoveDialog } from "@/components/statements/statement-dialogs";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { postJson, refetchAll, useAccountLabels, useRefreshStatus } from "@/lib/api";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { postJson, refetchAll, useAccountLabels, useIsSample, useRefreshStatus } from "@/lib/api";
 import { formatDate, formatDateRange } from "@/lib/date";
 import type { Account } from "@/lib/schemas";
-import { count, type Statement } from "@/lib/statements";
+import { count, type Coverage, type Statement } from "@/lib/statements";
 
 const fileName = (statement: Statement) => statement.relative_path.split("/").pop()!;
 
@@ -18,21 +20,54 @@ function period({ statement_start_date: start, statement_end_date: end }: Statem
   return start ? formatDateRange(start, end) : `Until ${formatDate(end)}`;
 }
 
+const accountKey = (item: { institution: string; account_name: string }) => `${item.institution}/${item.account_name}`;
+const hasProblem = (statement: Statement) => !!statement.parse_error || statement.balance_check?.matches === false;
+
 type Notice = { text: string; failed?: boolean };
+type Choice = [value: string, label: string];
+
+function filter(name: string, value: string, onChange: (value: string) => void, choices: Choice[]) {
+  return (
+    <Select key={name} value={value} onValueChange={(next) => onChange(next ?? "")}>
+      <SelectTrigger aria-label={name}><SelectValue>{(current: string) => choices.find(([key]) => key === current)?.[1]}</SelectValue></SelectTrigger>
+      <SelectContent align="end" alignItemWithTrigger={false} className="w-auto">
+        {choices.map(([key, text]) => <SelectItem key={key} value={key}>{text}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+}
+
+type StatementListProps = {
+  statements: Statement[];
+  accounts: Account[];
+  coverage?: Coverage[];
+  onlyProblems?: boolean; // at first
+};
 
 /** Every statement in the ledger, by account and with the newest first. */
-export function StatementList({ statements, accounts }: { statements: Statement[]; accounts: Account[] }) {
+export function StatementList({ statements, accounts, coverage = [], onlyProblems = false }: StatementListProps) {
   const status = useRefreshStatus();
   const accountLabel = useAccountLabels();
   const [dialog, setDialog] = useState<{ kind: "account" | "remove"; statement: Statement } | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [working, setWorking] = useState(false);
+  const [account, setAccount] = useState("");
+  const [year, setYear] = useState("");
+  const [problems, setProblems] = useState(onlyProblems);
+  const sample = useIsSample();
   const job = status.data?.job;
   const busy = working || !!job;
 
+  const allAccounts = [...new Set(statements.map(accountKey))];
+  const yearOf = (statement: Statement) => statement.statement_end_date?.slice(0, 4);
+  const years = [...new Set(statements.map(yearOf))].filter((value) => value !== undefined).sort().reverse();
+  const hasProblems = statements.some(hasProblem);
+  const shown = statements.filter((statement) => (
+    (!account || accountKey(statement) === account) && (!year || yearOf(statement) === year) && (!problems || hasProblem(statement))
+  ));
   const groups = new Map<string, Statement[]>();
-  for (const statement of statements) {
-    const key = `${statement.institution}/${statement.account_name}`;
+  for (const statement of shown) {
+    const key = accountKey(statement);
     groups.set(key, [statement, ...(groups.get(key) ?? [])]); // they come oldest first
   }
   const label = (key: string) => accounts.find((account) => account.id === key)?.display_name ?? accountLabel(key);
@@ -70,40 +105,21 @@ export function StatementList({ statements, accounts }: { statements: Statement[
     }
     return problems.length ? { text: problems.join(" "), failed: true } : { text: "The dates are correct now." };
   });
-  const readAll = () => run("Reading all files again…", async () => {
-    const { lost } = await postJson<{ lost: string[] }>("/api/reprocess", {});
-    if (!lost.length) return null; // the job's progress takes over
-    return {
-      text: `The original ${lost.length === 1 ? "file is" : "files are"} gone or changed, so ${lost.length === 1 ? "it" : "they"} can't be read again: ${lost.join(", ")}. Your earlier data is unchanged.`,
-      failed: true,
-    };
-  });
-  const lookForFiles = () => run("Looking for files…", async () => {
-    const found = await postJson<{ waiting: number; imported: number; failed: number; removed: number }>("/api/scan", {});
-    const parts = [
-      found.waiting && `${count(found.waiting, "new file")} to check above`,
-      found.imported && `${count(found.imported, "file")} imported`,
-      found.failed && `${count(found.failed, "file")} couldn't be read`,
-    ].filter(Boolean);
-    const removed = found.removed ? ` ${count(found.removed, "file")} you removed earlier ${found.removed === 1 ? "was" : "were"} left out.` : "";
-    return { text: (parts.length ? `Found: ${parts.join(", ")}.` : "No new files were found.") + removed, failed: found.failed > 0 };
-  });
-
   const reading = job?.kind === "reprocess" && job.name ? `Reading ${job.done + 1} of ${job.total}: ${job.name}…` : null;
 
   return (
     <section aria-labelledby="statements-heading" className="space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <h2 id="statements-heading" className="text-base font-semibold">Your statements</h2>
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="outline" disabled={busy} />}>
-            More<ChevronDown className="size-3.5 text-muted-foreground" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-auto">
-            {statements.length > 0 && <DropdownMenuItem onClick={() => void readAll()}>Read all files again</DropdownMenuItem>}
-            <DropdownMenuItem onClick={() => void lookForFiles()}>Look for files copied in by hand</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="statements-heading" className="text-base font-semibold">
+          Your statements {statements.length > 0 && <span className="text-sm font-normal text-muted-foreground">· {count(statements.length, "file")}</span>}
+        </h2>
+        {(years.length > 1 || allAccounts.length > 1 || hasProblems) && (
+          <div className="flex flex-wrap gap-2">
+            {filter("Account", account, setAccount, [["", "All accounts"], ...allAccounts.map((key): Choice => [key, label(key)])])}
+            {filter("Year", year, setYear, [["", "All years"], ...years.map((value): Choice => [value, value])])}
+            {(hasProblems || problems) && filter("Show", problems ? "problems" : "", (value) => setProblems(!!value), [["", "All files"], ["problems", "With problems"]])}
+          </div>
+        )}
       </div>
       <p role="status" className={notice?.failed && !reading ? "break-words text-sm text-destructive" : "break-words text-sm text-muted-foreground"}>
         {reading ?? notice?.text}
@@ -122,11 +138,18 @@ export function StatementList({ statements, accounts }: { statements: Statement[
           No statements yet. The ones you import are listed here.
         </p>
       )}
+      {statements.length > 0 && shown.length === 0 && (
+        <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
+          <p>{problems && !account && !year ? "No statement has a problem." : "No statement fits this choice."}</p>
+          <Button variant="outline" className="mt-3" onClick={() => { setAccount(""); setYear(""); setProblems(false); }}>Show all</Button>
+        </div>
+      )}
       {[...groups].map(([key, files]) => (
         <details key={key} open className="rounded-lg border">
           <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
             {label(key)} <span className="font-normal text-muted-foreground">· {count(files.length, "file")}</span>
           </summary>
+          {coverage.filter((item) => accountKey(item) === key).map((item) => <div key={key} className="border-t"><MonthGrid coverage={item} /></div>)}
           <ul className="divide-y border-t">
             {files.map((statement) => {
               const title = period(statement) ?? fileName(statement);
@@ -147,7 +170,7 @@ export function StatementList({ statements, accounts }: { statements: Statement[
                       )}
                     </div>
                   </div>
-                  <DropdownMenu>
+                  {!sample && <DropdownMenu>
                     <DropdownMenuTrigger render={<Button variant="ghost" size="icon" disabled={busy} aria-label={`Actions for ${label(key)}, ${title}`} />}>
                       <EllipsisVertical />
                     </DropdownMenuTrigger>
@@ -156,7 +179,7 @@ export function StatementList({ statements, accounts }: { statements: Statement[
                       <DropdownMenuItem onClick={() => void readAgain(statement)}>Read this file again</DropdownMenuItem>
                       <DropdownMenuItem variant="destructive" onClick={() => setDialog({ kind: "remove", statement })}>Remove</DropdownMenuItem>
                     </DropdownMenuContent>
-                  </DropdownMenu>
+                  </DropdownMenu>}
                 </li>
               );
             })}

@@ -104,8 +104,9 @@ def serve(paths: Paths, port: int | None = None, browser: bool = False) -> None:
         init_db(paths=paths)
         with _listen_on_free_port() if port is None else _listen(port) as sock:
             port = sock.getsockname()[1]
+            app = create_app(paths, port)
             config = uvicorn.Config(
-                create_app(paths, port),
+                app,
                 http="h11",
                 ws="none",
                 # A proxy in front may add forwarding headers, but they prove nothing.
@@ -114,6 +115,8 @@ def serve(paths: Paths, port: int | None = None, browser: bool = False) -> None:
                 log_level="warning",
                 access_log=False,  # request URLs contain search terms and merchant names
             )
+            server = uvicorn.Server(config)
+            app.state.stop = lambda: setattr(server, "should_exit", True)
             url = f"http://{HOST}:{port}"
             record = _record(paths)
             record.parent.mkdir(parents=True, exist_ok=True)
@@ -122,6 +125,6 @@ def serve(paths: Paths, port: int | None = None, browser: bool = False) -> None:
                 print(f"LedgerLift is running on {url}\nPress Ctrl+C to stop it.", flush=True)
                 if browser:
                     _open_browser(url)
-                uvicorn.Server(config).run(sockets=[sock])
+                server.run(sockets=[sock])
             finally:
                 record.unlink(missing_ok=True)

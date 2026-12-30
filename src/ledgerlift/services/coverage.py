@@ -37,5 +37,6 @@ def _describe(account: AccountCoverage) -> dict[str, Any]:
     }
 
 
-def coverage_report(conn: sqlite3.Connection, up_to: date | None = None) -> list[dict[str, Any]]:
-    return [_describe(account) for account in analyze_coverage(conn, up_to)]
+def coverage_report(conn: sqlite3.Connection, today: date | None = None) -> list[dict[str, Any]]:
+    """Coverage by account, without statements that the bank may not have made available yet."""
+    return [_describe(account) for account in analyze_coverage(conn, today, published_only=True)]

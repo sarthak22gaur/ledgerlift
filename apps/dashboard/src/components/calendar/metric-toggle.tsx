@@ -24,6 +24,7 @@ export default function MetricToggle({ metric }: MetricToggleProps) {
       <Button
         variant="ghost"
         size="sm"
+        aria-pressed={metric === "expenses"}
         onClick={() => navigate("expenses")}
         className={cn(
           "rounded-md",
@@ -35,13 +36,14 @@ export default function MetricToggle({ metric }: MetricToggleProps) {
       <Button
         variant="ghost"
         size="sm"
+        aria-pressed={metric === "net"}
         onClick={() => navigate("net")}
         className={cn(
           "rounded-md",
           metric === "net" && "bg-muted text-foreground"
         )}
       >
-        Net
+        Income minus expenses
       </Button>
     </div>
   );

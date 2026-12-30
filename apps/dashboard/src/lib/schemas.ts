@@ -66,3 +66,8 @@ export type AccountEntry = {
 };
 
 export type Account = AccountEntry & { id: string; institution: string; account: string; statements: number };
+
+/** One ID per transaction, so that a later choice of its category replaces the earlier one on every screen. */
+export function categoryChoiceId(transactionId: string): string {
+  return `category-review:${transactionId}`;
+}

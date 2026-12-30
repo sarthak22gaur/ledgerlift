@@ -124,8 +124,8 @@ function OverlapCheck({ found }: { found: Repeats[] }) {
 
 export default function OverlapsPage() {
   return (
-    <DataPage<Overlaps> title="Overlapping files" path="/api/statements/overlaps" worksWithoutTransactions>
-      {({ accounts }) => <div className="mx-auto max-w-3xl"><OverlapCheck found={accounts} /></div>}
+    <DataPage<Overlaps> title="Statements" path="/api/statements/overlaps" worksWithoutTransactions>
+      {({ accounts }) => <div className="mx-auto max-w-3xl space-y-4"><h2 className="text-lg font-semibold">Files that cover the same days</h2><OverlapCheck found={accounts} /></div>}
     </DataPage>
   );
 }

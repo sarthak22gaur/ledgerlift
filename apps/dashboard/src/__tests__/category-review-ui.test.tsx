@@ -82,8 +82,7 @@ describe("categorization review", () => {
     expect(bodies).toEqual([first, second].map((txn) => ({ id: `category-review:${txn.transaction_id}`, transaction_id: txn.transaction_id, category: "Shopping", subcategory: "Household" })));
     expect(refetchAll).toHaveBeenCalledTimes(2);
     expect(container.querySelectorAll("article")).toHaveLength(0);
-    expect(container.querySelector('[role="status"]')?.textContent).toContain("continue reviewing");
-    expect(container.textContent).toContain("update by themselves");
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("update by themselves");
   });
 
   it("keeps a failed save visible and retries with the same exact override ID", async () => {
@@ -114,16 +113,14 @@ describe("categorization review", () => {
     expect(container.querySelectorAll("article")).toHaveLength(1);
   });
 
-  it("shows every reason, currency, provenance and details without interpreting confidence as error probability", async () => {
+  it("says why it is listed, in plain words, with the currency and the original description", async () => {
     await mount();
     const card = container.querySelector("article")!;
     expect(card.textContent).toContain("CAD 200.00");
-    expect(card.textContent).toContain("Mixed retailer");
-    expect(card.textContent).toContain("4.0× the merchant median of CAD 50.00 across 5 other imported transactions");
-    expect(card.textContent).toContain("merchant:sample-retail");
-    expect(card.textContent).toContain("0.9 · not a probability of error");
+    expect(card.textContent).toContain("sells many kinds of things");
+    expect(card.textContent).toContain("4.0 times what is usual for this merchant (CAD 50.00)");
+    expect(card.textContent).not.toContain("merchant:sample-retail");
     expect(card.querySelector("details")?.textContent).toContain("SYNTHETIC SAMPLE RETAIL");
-    expect(card.querySelector("details")?.textContent).toContain(first.transaction_id);
   });
 
   it("preserves active URL filters in 50-row pagination", async () => {
@@ -151,7 +148,7 @@ describe("categorization review", () => {
     vi.stubGlobal("fetch", fetch);
     await mount(<CategorizationPage />);
     expect(fetch.mock.calls.map(([path]) => path)).toContain("/api/review/categorization?search=sample&page=2&accounts=Everyday");
-    expect(container.textContent).toContain("No transactions to review in this view");
+    expect(container.textContent).toContain("Nothing to double-check");
     const search = container.querySelector<HTMLInputElement>('input[placeholder="Search..."]')!;
     await setInput(search, "another sample");
     await act(async () => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });

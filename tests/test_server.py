@@ -182,7 +182,7 @@ def test_forwarding_headers_are_ignored(client: TestClient, paths) -> None:
 def test_a_refused_page_explains_where_to_allow_the_address(client: TestClient, paths) -> None:
     page = client.get("/", headers={"Host": "<script>x"})
     assert page.status_code == 403 and page.headers["content-type"].startswith("text/html")
-    assert "settings.json" in page.text and "<script>" not in page.text
+    assert "Settings, About, Other addresses" in page.text and "<script>" not in page.text
     assert str(paths.home) not in page.text
 
 
@@ -375,7 +375,7 @@ def test_an_unfinished_refresh_resumes_at_startup(shop: TestClient, paths, monke
         assert not store.rules_pending(conn) and store.refresh_pending(conn)
     with TestClient(create_app(paths, PORT), base_url=OWN) as restarted:
         assert _wait_until_idle(restarted) == {
-            "refreshing": False, "refreshes": 1, "error": None, "job": None, "jobs": 0,
+            "refreshing": False, "refreshes": 1, "error": None, "job": None, "jobs": 0, "sample": False,
         }
     with closing(get_connection(paths.db)) as conn:
         assert not store.refresh_pending(conn)

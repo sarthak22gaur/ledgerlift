@@ -14,7 +14,7 @@ manual overrides → merchant rules → fuzzy merchant match or heuristic mercha
 
 Each run starts from the imported fields and the current rules. Results of an earlier run must not affect it.
 
-Preserve explicit overrides. A fuzzy match's category is used only when nothing else resolved one. Rules with equal priority apply user rules first, then in `rule_id` order (`store.RULE_ORDER`). Fuzzy matching uses rapidfuzz `token_set_ratio` over `clean_for_matching()` output (`enrich/text_cleaning.py`).
+Preserve explicit overrides. One for a single transaction goes before text patterns, and the one with `category_choice_id` (the user's latest category for it) before all others; save through `services/rules.py`, which assigns that ID. A fuzzy match's category is used only when nothing else resolved one. Rules with equal priority apply user rules first, then in `rule_id` order (`store.RULE_ORDER`). Fuzzy matching uses rapidfuzz `token_set_ratio` over `clean_for_matching()` output (`enrich/text_cleaning.py`).
 
 ## Transfer Matching & Net Filtering
 

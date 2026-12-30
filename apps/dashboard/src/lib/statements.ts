@@ -63,6 +63,14 @@ export type Statement = {
   wrong_dates: boolean; // some can have a wrong year, which reading it again corrects
 };
 
+/** Which months of an account have a statement. Months are given as "2025-11". */
+export type Coverage = {
+  institution: string;
+  account_name: string;
+  covered_months: string[];
+  missing_months: string[]; // only finished ones
+};
+
 export type Repeats = {
   institution: string;
   account: string;

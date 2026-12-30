@@ -57,7 +57,7 @@ export function ConfirmDeleteDialog({
       for (const [k, v] of Object.entries(resolvedImpactParams)) url.searchParams.set(k, v);
       setImpact(await request<ImpactData>(url.toString()));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unknown error");
+      setError(e instanceof Error ? e.message : "That didn't work. Please try again.");
     } finally {
       setLoadingImpact(false);
     }
@@ -82,7 +82,7 @@ export function ConfirmDeleteDialog({
       setOpen(false);
       void refetchAll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unknown error");
+      setError(e instanceof Error ? e.message : "That didn't work. Please try again.");
     } finally {
       setDeleting(false);
     }
@@ -99,14 +99,14 @@ export function ConfirmDeleteDialog({
         {impactEndpoint && (
           <div className="space-y-3">
             {loadingImpact && (
-              <p className="text-sm text-muted-foreground">Loading impact...</p>
+              <p className="text-sm text-muted-foreground">Checking what this changes…</p>
             )}
             {!loadingImpact && impact && (
               <>
                 <p className="text-sm">
                   <span className="font-medium">{impact.count}</span>{" "}
-                  {impact.count === 1 ? "transaction is" : "transactions are"} labeled by this rule.
-                  {impact.count === 0 && " Deleting it is safe."}
+                  {impact.count === 1 ? "transaction is" : "transactions are"} affected.
+                  {impact.count === 0 && " Nothing changes if you delete it."}
                 </p>
                 {impact.sample.length > 0 && (
                   <div className="rounded-md border overflow-hidden">
@@ -121,7 +121,7 @@ export function ConfirmDeleteDialog({
                       <tbody className="divide-y">
                         {impact.sample.map((row, i) => (
                           <tr key={i} className="hover:bg-muted/20">
-                            <td className="px-3 py-2 max-w-[200px] truncate font-mono">{row.description_raw}</td>
+                            <td className="px-3 py-2 max-w-[200px] truncate">{row.description_raw}</td>
                             <td className="px-3 py-2 text-muted-foreground">{row.transaction_date}</td>
                             <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(row.amount)}</td>
                           </tr>

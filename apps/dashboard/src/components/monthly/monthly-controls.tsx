@@ -12,6 +12,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { formatInstitution } from "@/lib/display-names";
 import { useAccountLabels } from "@/lib/api";
 import { monthlyUrl, parseMonth, shiftMonth } from "@/lib/monthly";
 import type { FilterParams } from "@/server/data/types";
@@ -48,15 +49,16 @@ export default function MonthlyControls({ month, filters, institutions, accounts
           </Button>
         </div>
       </div>
-      {([{ key: "institutions", label: "Institutions", options: institutions }, { key: "accounts", label: "Accounts", options: accounts }] as const).map(({ key, label, options }) => {
+      {([{ key: "institutions", label: "Banks", options: institutions }, { key: "accounts", label: "Accounts", options: accounts }] as const).map(({ key, label, options }) => {
         const selected = filters[key] ?? [];
+        const chosen = selected.length ? `${selected.length} selected` : `All ${label.toLowerCase()}`;
         const choices = [...new Set([...options, ...selected])];
         return (
           <div className="space-y-1.5" key={key}>
             <span className="block text-xs font-medium text-muted-foreground">{label}</span>
             <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="outline" size="lg" disabled={pending} aria-label={`Filter ${label.toLowerCase()}`} />}>
-                {selected.length ? `${selected.length} selected` : `All ${label.toLowerCase()}`}
+              <DropdownMenuTrigger render={<Button variant="outline" size="lg" disabled={pending} aria-label={`${label}: ${chosen}`} />}>
+                {chosen}
                 <ChevronDown className="size-3.5 text-muted-foreground" />
               </DropdownMenuTrigger>
               <DropdownMenuContent className="min-w-56 max-w-80">
@@ -65,7 +67,7 @@ export default function MonthlyControls({ month, filters, institutions, accounts
                   <DropdownMenuCheckboxItem key={option} checked={selected.includes(option)} onCheckedChange={(checked) => {
                     const next = checked ? [...selected, option] : selected.filter((value) => value !== option);
                     navigate(month, { ...filters, [key]: next.length ? next : undefined });
-                  }}>{key === "accounts" ? accountLabel(option) : option}</DropdownMenuCheckboxItem>
+                  }}>{key === "accounts" ? accountLabel(option) : formatInstitution(option)}</DropdownMenuCheckboxItem>
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>

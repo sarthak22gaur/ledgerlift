@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import sqlite3
+import uuid
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -22,6 +23,7 @@ from pydantic import (
 )
 
 from ledgerlift import accounts
+from ledgerlift.enrich.engine import category_choice_id
 from ledgerlift.parsers import STATEMENT_TYPES
 from ledgerlift.services import NotPossible
 from ledgerlift.store import RULE_ORDER, mark_rules_changed
@@ -344,16 +346,27 @@ def _list_overrides(conn: sqlite3.Connection, table: str) -> list[Row]:
     return [{"id": row["id"], **_present(dict(row))} for row in rows]
 
 
-def _save_override(conn: sqlite3.Connection, table: str, entry: OverrideEntry) -> list[Row]:
-    _change(
-        conn,
+def _write_override(conn: sqlite3.Connection, table: str, entry: OverrideEntry) -> None:
+    conn.execute(
         f"INSERT INTO {table} (id, pattern, transaction_id, merchant, category, subcategory) "
         "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET pattern = excluded.pattern, "
         "transaction_id = excluded.transaction_id, merchant = excluded.merchant, "
         "category = excluded.category, subcategory = excluded.subcategory",
         (entry.id, entry.pattern, entry.transaction_id, entry.merchant, entry.category, entry.subcategory),
     )
-    return _list_overrides(conn, table)
+
+
+def _write_category_override(conn: sqlite3.Connection, entry: OverrideEntry) -> None:
+    """Save a category. One for a single transaction gets an ID that makes it the latest choice."""
+    new_id = entry.id
+    if entry.transaction_id and entry.category:
+        new_id = category_choice_id(entry.transaction_id)
+    elif entry.id.startswith(category_choice_id("")):
+        new_id = f"correction-{uuid.uuid4().hex}"  # it isn't such a choice any more
+    if new_id != entry.id:
+        # The entry that was edited moves to the new ID. Others for the transaction stay.
+        conn.execute("DELETE FROM category_overrides WHERE id = ?", (entry.id,))
+    _write_override(conn, "category_overrides", entry.model_copy(update={"id": new_id}))
 
 
 def _delete_override(conn: sqlite3.Connection, table: str, override_id: str) -> list[Row]:
@@ -366,7 +379,26 @@ def list_merchant_overrides(conn: sqlite3.Connection) -> list[Row]:
 
 
 def save_merchant_override(conn: sqlite3.Connection, entry: OverrideEntry) -> list[Row]:
-    return _save_override(conn, "merchant_overrides", entry)
+    with conn:
+        before = conn.execute(
+            "SELECT transaction_id, category, subcategory FROM merchant_overrides WHERE id = ?", (entry.id,)
+        ).fetchone()
+        _write_override(conn, "merchant_overrides", entry)
+        chosen = (entry.transaction_id, entry.category, entry.subcategory)
+        if entry.transaction_id and entry.category and (before is None or tuple(before) != chosen):
+            # Its category is the latest choice, so an earlier one for the transaction mustn't win.
+            others = conn.execute(
+                "SELECT 1 FROM category_overrides WHERE transaction_id = ? AND category IS NOT NULL UNION ALL "
+                "SELECT 1 FROM merchant_overrides WHERE transaction_id = ? AND category IS NOT NULL AND id != ?",
+                (entry.transaction_id, entry.transaction_id, entry.id),
+            ).fetchone()
+            if others:
+                _write_category_override(conn, OverrideEntry(
+                    id=category_choice_id(entry.transaction_id), transaction_id=entry.transaction_id,
+                    category=entry.category, **({"subcategory": entry.subcategory} if entry.subcategory else {}),
+                ))
+        mark_rules_changed(conn)
+    return list_merchant_overrides(conn)
 
 
 def delete_merchant_override(conn: sqlite3.Connection, override_id: str) -> list[Row]:
@@ -378,7 +410,10 @@ def list_category_overrides(conn: sqlite3.Connection) -> list[Row]:
 
 
 def save_category_override(conn: sqlite3.Connection, entry: OverrideEntry) -> list[Row]:
-    return _save_override(conn, "category_overrides", entry)
+    with conn:
+        _write_category_override(conn, entry)
+        mark_rules_changed(conn)
+    return list_category_overrides(conn)
 
 
 def delete_category_override(conn: sqlite3.Connection, override_id: str) -> list[Row]:

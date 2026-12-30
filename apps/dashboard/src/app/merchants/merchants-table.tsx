@@ -12,8 +12,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import CategoryBadge from "@/components/ui/category-badge";
-import { Button } from "@/components/ui/button";
-import { ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
+import Pagination from "@/components/ui/pagination";
+import { ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 import { formatCurrency } from "@/lib/currency";
 import type { MerchantSummary } from "@/server/data/types";
 
@@ -34,10 +34,10 @@ type Column = {
 };
 
 const columns: Column[] = [
-  { key: "merchant", label: "Merchant", width: "w-[35%]" },
-  { key: "category", label: "Category", width: "w-[25%]" },
-  { key: "amount", label: "Total Spend", align: "right", width: "w-[22%]" },
-  { key: "count", label: "Transactions", align: "right", width: "w-[18%]" },
+  { key: "merchant", label: "Merchant", width: "sm:w-[35%]" },
+  { key: "category", label: "Category", width: "sm:w-[25%]" },
+  { key: "amount", label: "Total Spend", align: "right", width: "sm:w-[22%]" },
+  { key: "count", label: "Transactions", align: "right", width: "sm:w-[18%]" },
 ];
 
 export default function MerchantsTable({
@@ -50,9 +50,6 @@ export default function MerchantsTable({
 }: MerchantsTableProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const totalPages = Math.ceil(total / pageSize);
-  const hasPrev = page > 1;
-  const hasNext = page < totalPages;
 
   function buildHref(overrides: Record<string, string | number>) {
     const params = new URLSearchParams(searchParams.toString());
@@ -85,11 +82,11 @@ export default function MerchantsTable({
       </div>
 
       <div className="overflow-x-auto">
-      <Table className="table-fixed min-w-[600px]">
+      <Table className="table-fixed sm:min-w-[600px]">
         <TableHeader>
           <TableRow>
             {columns.map((col) => (
-              <TableHead key={col.key} className={cn(col.width, col.align === "right" ? "text-right" : "")}>
+              <TableHead key={col.key} className={cn(col.width, col.align === "right" && "text-right", col.key === "category" && "hidden sm:table-cell")}>
                 <Link
                   href={sortHref(col.key)}
                   className={cn(
@@ -114,8 +111,8 @@ export default function MerchantsTable({
           ) : (
             merchants.map((m) => (
               <TableRow key={m.merchant}>
-                <TableCell className="font-medium">{m.merchant}</TableCell>
-                <TableCell>
+                <TableCell className="truncate font-medium">{m.merchant}</TableCell>
+                <TableCell className="hidden sm:table-cell">
                   {m.category ? (
                     <CategoryBadge category={m.category} />
                   ) : (
@@ -135,45 +132,7 @@ export default function MerchantsTable({
       </Table>
       </div>
 
-      {/* Pagination */}
-      <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">
-          {total > 0
-            ? `Showing ${(page - 1) * pageSize + 1}-${Math.min(page * pageSize, total)} of ${total}`
-            : "No results"}
-        </p>
-        <div className="flex items-center gap-2">
-          {hasPrev ? (
-            <Link href={buildHref({ page: page - 1 })}>
-              <Button variant="outline" size="sm">
-                <ChevronLeft className="size-4" />
-                Previous
-              </Button>
-            </Link>
-          ) : (
-            <Button variant="outline" size="sm" disabled>
-              <ChevronLeft className="size-4" />
-              Previous
-            </Button>
-          )}
-          <span className="text-sm text-muted-foreground">
-            Page {page} of {totalPages || 1}
-          </span>
-          {hasNext ? (
-            <Link href={buildHref({ page: page + 1 })}>
-              <Button variant="outline" size="sm">
-                Next
-                <ChevronRight className="size-4" />
-              </Button>
-            </Link>
-          ) : (
-            <Button variant="outline" size="sm" disabled>
-              Next
-              <ChevronRight className="size-4" />
-            </Button>
-          )}
-        </div>
-      </div>
+      <Pagination page={page} pageSize={pageSize} total={total} href={(target) => buildHref({ page: target })} />
     </div>
   );
 }

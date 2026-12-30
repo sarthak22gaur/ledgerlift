@@ -1,6 +1,5 @@
 "use client";
 
-import { useCallback } from "react";
 import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import RefreshStatus from "@/components/layout/refresh-status";
@@ -12,12 +11,17 @@ type HeaderProps = {
 };
 
 export default function Header({ pageTitle, children }: HeaderProps) {
-  const toggle = useCallback(() => {
-    document.documentElement.classList.toggle("dark");
-  }, []);
+  function toggle() {
+    const dark = document.documentElement.classList.toggle("dark");
+    try {
+      localStorage.setItem("theme", dark ? "dark" : "light"); // applied before the next page shows
+    } catch {
+      // The browser doesn't let this page keep anything.
+    }
+  }
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background px-6">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background px-4 sm:px-6">
       <h1 className="truncate text-lg font-semibold tracking-tight">{pageTitle}</h1>
 
       <div className="flex shrink-0 items-center gap-2">

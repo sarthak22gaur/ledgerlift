@@ -33,14 +33,14 @@ function markup(data = fixture) {
 describe("monthly spending presentation", () => {
   it("separates spending and cashflow and links contributing debit scopes", () => {
     const element = markup();
-    expect(element.textContent).toContain("Category spending");
-    expect(element.textContent).toContain("Cash outflow after reimbursements");
+    expect(element.textContent).toContain("Everything you paid for");
+    expect(element.textContent).toContain("After what others paid back");
     expect(element.textContent).toContain("$120.00");
     expect(element.textContent).toContain("$95.00");
-    expect(element.textContent).toContain("Comparisons through day 10");
-    expect(element.textContent).toContain("Positive refunds do not reduce it");
-    expect(element.textContent).toContain("excluded from these spending totals");
-    const category = element.querySelector<HTMLAnchorElement>('a[aria-label="View Utilities debit transactions"]')!;
+    expect(element.textContent).toContain("up to day 10");
+    expect(element.textContent).toContain("Refunds don't lower it");
+    expect(element.textContent).toContain("not in these totals");
+    const category = element.querySelector<HTMLAnchorElement>('a[aria-label="View Utilities spending"]')!;
     const params = new URL(category.href).searchParams;
     expect(params.get("startDate")).toBe("2026-11-01");
     expect(params.get("endDate")).toBe("2026-11-30");
@@ -55,24 +55,23 @@ describe("monthly spending presentation", () => {
 
   it("withholds missing baselines and never calls absent history new spending", () => {
     const element = markup({ ...fixture, categories: fixture.categories.map((category) => ({ ...category, previousAmount: null, previousDifference: null, previousPercent: null, threeMonthAverage: null, isNew: false })) });
-    expect(element.textContent).toContain("No imported data for the prior month");
-    expect(element.textContent).toContain("A prior-month baseline is needed");
+    expect(element.textContent).toContain("There is no data for the month before");
     expect(element.querySelector("tbody")?.textContent).not.toContain("New");
     expect(element.querySelector("tbody")?.textContent).not.toContain("100.0%");
   });
 
   it("shows actual month amounts separately when comparisons stop earlier", () => {
     const element = markup({ ...fixture, categories: [{ ...fixture.categories[0], amount: 150, comparisonAmount: 100 }] });
-    expect(element.querySelector("thead")?.textContent).toContain("Through day 10");
+    expect(element.querySelector("thead")?.textContent).toContain("Up to day 10");
     expect(element.querySelector("tbody")?.textContent).toContain("$150.00");
     expect(element.querySelector("tbody")?.textContent).toContain("$100.00");
   });
 
   it("shows an honest empty month without financial summary cards", () => {
     const element = markup({ ...fixture, transactionCount: 0, categories: [], merchants: [], categorySpending: 0 });
-    expect(element.textContent).toContain("No imported transactions for November 2026");
-    expect(element.textContent).toContain("does not establish zero spending");
-    expect(element.textContent).not.toContain("Net cashflow");
+    expect(element.textContent).toContain("No transactions in November 2026");
+    expect(element.textContent).toContain("may still be missing");
+    expect(element.textContent).not.toContain("Left over");
   });
 });
 
@@ -114,9 +113,9 @@ describe("monthly controls", () => {
     container = document.createElement("div");
     document.body.append(container);
     await act(async () => { root = createRoot(container!); root.render(<MonthlyControls month="2026-11" filters={{}} institutions={[]} accounts={[]} />); });
-    expect(container.querySelector('button[aria-label="Filter institutions"]')).not.toBeNull();
-    expect(container.querySelector('button[aria-label="Filter accounts"]')).not.toBeNull();
-    expect(container.textContent).toContain("All institutions");
+    expect(container.querySelector('button[aria-label^="Banks"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label^="Accounts"]')).not.toBeNull();
+    expect(container.textContent).toContain("All banks");
   });
 
   it("uses the month picker to navigate without stale dates", async () => {
@@ -170,7 +169,7 @@ describe("monthly controls", () => {
     container = document.createElement("div");
     document.body.append(container);
     await act(async () => { root = createRoot(container!); root.render(<MonthlyControls month="2026-11" filters={fixture.filters} institutions={["Example Bank"]} accounts={["Everyday", "Savings"]} />); });
-    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Filter accounts"]')!.click(); });
+    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label^="Accounts"]')!.click(); });
     const option = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent?.includes("Savings"))!;
     expect(option).toBeDefined();
     await act(async () => { option.click(); });

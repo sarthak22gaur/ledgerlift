@@ -21,7 +21,7 @@ export default function CategoriesPage() {
   const searchParams = useSearchParams();
 
   return (
-    <DataPage<CategoryBreakdown[]> title="Categories" path={`/api/categories?${searchParams}`}>
+    <DataPage<CategoryBreakdown[]> title="Spending" path={`/api/categories?${searchParams}`}>
       {(categories) => {
         const maxAmount = Math.max(...categories.map((c) => Math.abs(c.amount)), 1);
         return (
@@ -32,13 +32,13 @@ export default function CategoriesPage() {
             </div>
 
             <div className="overflow-x-auto">
-              <Table className="min-w-[600px]">
+              <Table className="sm:min-w-[600px]">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Category</TableHead>
                     <TableHead className="text-right">Amount</TableHead>
-                    <TableHead className="text-right">Transactions</TableHead>
-                    <TableHead className="w-[200px]">Share</TableHead>
+                    <TableHead className="hidden text-right sm:table-cell">Transactions</TableHead>
+                    <TableHead className="hidden w-[200px] sm:table-cell">Share</TableHead>
                     <TableHead className="text-right">%</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -60,10 +60,10 @@ export default function CategoriesPage() {
                           <TableCell className="text-right font-mono tabular-nums">
                             {formatCurrency(Math.abs(cat.amount))}
                           </TableCell>
-                          <TableCell className="text-right tabular-nums">
+                          <TableCell className="hidden text-right tabular-nums sm:table-cell">
                             {cat.count.toLocaleString()}
                           </TableCell>
-                          <TableCell>
+                          <TableCell className="hidden sm:table-cell">
                             <div className="flex items-center gap-2">
                               <div className="h-2 flex-1 rounded-full bg-muted">
                                 <div

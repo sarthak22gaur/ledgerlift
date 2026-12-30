@@ -47,9 +47,6 @@ export default function SeasonPanel({ seasonData, moyData, metric }: Props) {
       <Card>
         <CardHeader>
           <CardTitle>Spending by Season</CardTitle>
-          <p className="text-xs text-muted-foreground">
-            Meteorological seasons, northern hemisphere.
-          </p>
         </CardHeader>
         <CardContent>
           <p className="text-sm text-muted-foreground">No data available.</p>
@@ -234,7 +231,7 @@ export default function SeasonPanel({ seasonData, moyData, metric }: Props) {
         <CardTitle>Spending by Season &amp; Month</CardTitle>
         <p className="text-xs text-muted-foreground">
           {headline ? `${headline}. ` : ""}
-          Meteorological seasons, northern hemisphere (Dec–Feb = Winter, Mar–May = Spring, Jun–Aug = Summer, Sep–Nov = Autumn).
+          Winter is December to February.
         </p>
       </CardHeader>
       <CardContent className="space-y-6">

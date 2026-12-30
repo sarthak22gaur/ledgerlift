@@ -11,7 +11,7 @@ export default function MerchantsPage() {
   const sortDir = searchParams.get("sortDir") === "asc" ? "asc" : "desc";
 
   return (
-    <DataPage<PaginatedResult<MerchantSummary>> title="Merchants" path={`/api/merchants?${searchParams}`}>
+    <DataPage<PaginatedResult<MerchantSummary>> title="Spending" path={`/api/merchants?${searchParams}`}>
       {(result) => (
         <div className="space-y-6">
           <MerchantsTable

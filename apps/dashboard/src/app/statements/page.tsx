@@ -1,15 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import DataPage from "@/components/layout/data-page";
-import { AccountsEditor, type AccountsData } from "@/components/statements/accounts-editor";
+import type { AccountsData } from "@/components/statements/accounts-editor";
 import { AddFiles } from "@/components/statements/add-files";
 import { ImportList } from "@/components/statements/import-list";
 import { StatementList } from "@/components/statements/statement-list";
 import { buttonVariants } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useApi } from "@/lib/api";
-import { count, type Repeats, type Statement } from "@/lib/statements";
+import { useApi, useIsSample } from "@/lib/api";
+import { count, type Coverage, type Repeats, type Statement } from "@/lib/statements";
 import { cn } from "@/lib/utils";
 
 /** Points to the check of files saved by versions that didn't compare them. */
@@ -34,37 +34,23 @@ function RepeatsNotice() {
   );
 }
 
-function StatementsTab({ statements }: { statements: Statement[] }) {
+function Statements({ statements }: { statements: Statement[] }) {
   const accounts = useApi<AccountsData>("/api/rules/accounts").data;
+  const coverage = useApi<Coverage[]>("/api/coverage").data;
+  const onlyProblems = useSearchParams().get("show") === "problems";
+  const sample = useIsSample();
   return (
-    <div className="space-y-6">
-      <AddFiles kinds={accounts?.kinds.map((kind) => kind.label) ?? []} />
-      <RepeatsNotice />
-      <ImportList />
-      <StatementList statements={statements} accounts={accounts?.accounts ?? []} />
+    <div className="mx-auto max-w-5xl space-y-6">
+      {!sample && <><AddFiles kinds={accounts?.kinds.map((kind) => kind.label)} /><RepeatsNotice /><ImportList /></>}
+      <StatementList statements={statements} accounts={accounts?.accounts ?? []} coverage={coverage} onlyProblems={onlyProblems} />
     </div>
   );
-}
-
-function AccountsTab() {
-  const { data, error } = useApi<AccountsData>("/api/rules/accounts");
-  if (error) return <p role="alert" className="text-sm text-destructive">{error.message}</p>;
-  return data ? <AccountsEditor {...data} /> : <p role="status" className="text-sm text-muted-foreground">Loading…</p>;
 }
 
 export default function StatementsPage() {
   return (
     <DataPage<Statement[]> title="Statements" path="/api/statements" worksWithoutTransactions>
-      {(statements) => (
-        <Tabs defaultValue="statements" className="mx-auto max-w-5xl">
-          <TabsList>
-            <TabsTrigger value="statements">Statements</TabsTrigger>
-            <TabsTrigger value="accounts">Accounts</TabsTrigger>
-          </TabsList>
-          <TabsContent value="statements" className="mt-4" keepMounted><StatementsTab statements={statements} /></TabsContent>
-          <TabsContent value="accounts" className="mt-4"><AccountsTab /></TabsContent>
-        </Tabs>
-      )}
+      {(statements) => <Statements statements={statements} />}
     </DataPage>
   );
 }

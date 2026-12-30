@@ -29,7 +29,7 @@ export default function DrilldownBreadcrumb({ year, month }: BreadcrumbProps) {
     : null;
 
   return (
-    <nav aria-label="Drill-down breadcrumb" className="flex items-center gap-1 text-sm">
+    <nav aria-label="Year and month" className="flex items-center gap-1 text-sm">
       {year ? (
         <Link href={allYearsHref} className="text-muted-foreground hover:text-foreground transition-colors">
           All years

@@ -34,7 +34,7 @@ export default function CalendarPage() {
   const day = valid("day", /^\d{4}-\d{2}-\d{2}$/);
 
   return (
-    <DataPage<CalendarData> title="Calendar" path={`/api/calendar?${searchParams}`}>
+    <DataPage<CalendarData> title="Spending" path={`/api/calendar?${searchParams}`}>
       {(data, options) => {
         const hasData = data.yearSeries.length > 0;
         return (

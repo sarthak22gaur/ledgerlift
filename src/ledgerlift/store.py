@@ -437,27 +437,32 @@ RULE_FILES = {
 }
 
 
-def import_rules_dir(conn: sqlite3.Connection, folder: Path) -> dict[str, int | None]:
-    """Replace rules with the YAML files in a folder, all or nothing.
+def replace_rules(conn: sqlite3.Connection, folder: Path) -> dict[str, int | None]:
+    """Replace rules with the YAML files in a folder, inside the caller's transaction.
 
     Returns the entry count per file, or None for a file that isn't there.
     """
     counts: dict[str, int | None] = {}
-    with conn:
-        for filename, (key, clearing, importer) in RULE_FILES.items():
-            path = folder / filename
-            if not path.exists():
-                counts[filename] = None
-                continue
-            data = _load_yaml(path)
-            if not isinstance(data, dict) or key not in data:
-                raise ValueError(f"{filename} has no top-level '{key}:' list")
-            for statement in clearing:
-                conn.execute(statement)
-            counts[filename] = importer(conn, path)
-        if any(count is not None for count in counts.values()):
-            mark_rules_changed(conn)
+    for filename, (key, clearing, importer) in RULE_FILES.items():
+        path = folder / filename
+        if not path.exists():
+            counts[filename] = None
+            continue
+        data = _load_yaml(path)
+        if not isinstance(data, dict) or key not in data:
+            raise ValueError(f"{filename} has no top-level '{key}:' list")
+        for statement in clearing:
+            conn.execute(statement)
+        counts[filename] = importer(conn, path)
+    if any(count is not None for count in counts.values()):
+        mark_rules_changed(conn)
     return counts
+
+
+def import_rules_dir(conn: sqlite3.Connection, folder: Path) -> dict[str, int | None]:
+    """Replace rules with the YAML files in a folder, all or nothing."""
+    with conn:
+        return replace_rules(conn, folder)
 
 
 def _import_vault_yamls(conn: sqlite3.Connection, vault: Path) -> None:

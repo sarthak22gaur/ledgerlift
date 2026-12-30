@@ -8,7 +8,7 @@ import { useAccountLabels } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatDate } from "@/lib/date";
 import CategoryBadge from "@/components/ui/category-badge";
-import { Button } from "@/components/ui/button";
+import Pagination from "@/components/ui/pagination";
 import {
   Table,
   TableHeader,
@@ -17,23 +17,24 @@ import {
   TableRow,
   TableCell,
 } from "@/components/ui/table";
-import { ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
+import { ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 
 type Column = {
   key: string;
   label: string;
   align?: "left" | "right";
   sortable?: boolean;
-  width: string; // fixed CSS width
+  width?: string; // of the rest, the description takes what is left
+  wide?: boolean; // left out on phones
 };
 
 const columns: Column[] = [
-  { key: "transaction_date", label: "Date", sortable: true, width: "w-[10%]" },
-  { key: "description_normalized", label: "Description", sortable: true, width: "w-[26%]" },
-  { key: "merchant_normalized", label: "Merchant", sortable: true, width: "w-[16%]" },
-  { key: "category_normalized", label: "Category", sortable: true, width: "w-[16%]" },
-  { key: "amount", label: "Amount", align: "right", sortable: true, width: "w-[12%]" },
-  { key: "account_name", label: "Account", sortable: true, width: "w-[12%]" },
+  { key: "transaction_date", label: "Date", sortable: true, width: "w-[100px] sm:w-[112px]" },
+  { key: "description_normalized", label: "Description", sortable: true },
+  { key: "merchant_normalized", label: "Merchant", sortable: true, width: "w-[13%]", wide: true },
+  { key: "category_normalized", label: "Category", sortable: true, width: "w-[17%]", wide: true },
+  { key: "amount", label: "Amount", align: "right", sortable: true, width: "w-[104px]" },
+  { key: "account_name", label: "Account", sortable: true, width: "w-[13%]", wide: true },
 ];
 
 type TransactionTableProps = {
@@ -58,9 +59,6 @@ export default function TransactionTable({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const accountLabel = useAccountLabels();
-  const totalPages = Math.ceil(total / pageSize);
-  const hasPrev = page > 1;
-  const hasNext = page < totalPages;
 
   const sortable = sortBy != null;
 
@@ -93,11 +91,11 @@ export default function TransactionTable({
   return (
     <div className="space-y-4">
       <div className="overflow-x-auto">
-      <Table className="table-fixed min-w-[700px]">
+      <Table className={cn("table-fixed", actions ? "sm:min-w-[900px]" : "sm:min-w-[700px]")}>
         <TableHeader>
           <TableRow>
             {columns.map((col) => (
-              <TableHead key={col.key} className={cn(col.width, col.align === "right" ? "text-right" : "")}>
+              <TableHead key={col.key} className={cn(col.width, col.align === "right" && "text-right", col.wide && "hidden sm:table-cell")}>
                 {sortable && col.sortable ? (
                   <Link
                     href={sortHref(col.key)}
@@ -115,7 +113,7 @@ export default function TransactionTable({
               </TableHead>
             ))}
             {actions && (
-              <TableHead className="w-[8%]" />
+              <TableHead className="hidden w-[148px] sm:table-cell"><span className="sr-only">Actions</span></TableHead>
             )}
           </TableRow>
         </TableHeader>
@@ -125,31 +123,35 @@ export default function TransactionTable({
               <TableCell className="text-muted-foreground">
                 {formatDate(txn.transaction_date)}
               </TableCell>
-              <TableCell className="max-w-[240px] truncate font-medium">
-                {txn.description_normalized || txn.description_raw}
+              <TableCell className="font-medium">
+                <p className="line-clamp-2 whitespace-normal break-words">{txn.description_normalized || txn.description_raw}</p>
+                <div className="mt-1 space-y-1.5 sm:hidden">
+                  <CategoryBadge category={txn.category_normalized} />
+                  {actions?.(txn)}
+                </div>
               </TableCell>
-              <TableCell className="text-muted-foreground">
+              <TableCell className="hidden truncate text-muted-foreground sm:table-cell">
                 {txn.merchant_normalized ?? "-"}
               </TableCell>
-              <TableCell>
+              <TableCell className="hidden sm:table-cell">
                 <CategoryBadge category={txn.category_normalized} />
               </TableCell>
               <TableCell
                 className={cn(
                   "text-right font-mono tabular-nums",
                   txn.direction === "credit"
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : "text-red-600 dark:text-red-400"
+                    ? "text-emerald-700 dark:text-emerald-400"
+                    : "text-red-700 dark:text-red-400"
                 )}
               >
                 {txn.direction === "credit" ? "+" : "-"}
                 {formatCurrency(Math.abs(txn.amount))}
               </TableCell>
-              <TableCell className="whitespace-normal break-words text-muted-foreground">
+              <TableCell className="hidden whitespace-normal break-words text-muted-foreground sm:table-cell">
                 {accountLabel(`${txn.institution}/${txn.account_name}`)}
               </TableCell>
               {actions && (
-                <TableCell>{actions(txn)}</TableCell>
+                <TableCell className="hidden sm:table-cell">{actions(txn)}</TableCell>
               )}
             </TableRow>
           ))}
@@ -165,45 +167,7 @@ export default function TransactionTable({
       </Table>
       </div>
 
-      {/* Pagination */}
-      <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">
-          {total > 0
-            ? `Showing ${(page - 1) * pageSize + 1}-${Math.min(page * pageSize, total)} of ${total}`
-            : "No results"}
-        </p>
-        <div className="flex items-center gap-2">
-          {hasPrev ? (
-            <Link href={pageHref(page - 1)}>
-              <Button variant="outline" size="sm">
-                <ChevronLeft className="size-4" />
-                Previous
-              </Button>
-            </Link>
-          ) : (
-            <Button variant="outline" size="sm" disabled>
-              <ChevronLeft className="size-4" />
-              Previous
-            </Button>
-          )}
-          <span className="text-sm text-muted-foreground">
-            Page {page} of {totalPages || 1}
-          </span>
-          {hasNext ? (
-            <Link href={pageHref(page + 1)}>
-              <Button variant="outline" size="sm">
-                Next
-                <ChevronRight className="size-4" />
-              </Button>
-            </Link>
-          ) : (
-            <Button variant="outline" size="sm" disabled>
-              Next
-              <ChevronRight className="size-4" />
-            </Button>
-          )}
-        </div>
-      </div>
+      <Pagination page={page} pageSize={pageSize} total={total} href={pageHref} />
     </div>
   );
 }

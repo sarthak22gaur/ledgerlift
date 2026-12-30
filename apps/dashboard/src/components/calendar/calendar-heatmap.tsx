@@ -171,18 +171,20 @@ export default function CalendarHeatmap({ data, year, month, metric }: Props) {
           <Button
             variant="ghost"
             size="sm"
+            aria-pressed={scale === "linear"}
             onClick={() => setScale("linear")}
             className={cn("rounded-md", scale === "linear" && "bg-muted text-foreground")}
           >
-            Linear
+            Exact amounts
           </Button>
           <Button
             variant="ghost"
             size="sm"
+            aria-pressed={scale === "log"}
             onClick={() => setScale("log")}
             className={cn("rounded-md", scale === "log" && "bg-muted text-foreground")}
           >
-            Log
+            Show small days
           </Button>
         </div>
       </CardHeader>

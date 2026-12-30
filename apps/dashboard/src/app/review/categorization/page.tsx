@@ -10,19 +10,14 @@ export default function CategorizationPage() {
   const searchParams = useSearchParams();
 
   return (
-    <DataPage<PaginatedResult<CategorizationReviewRow>> title="Categorization" path={`/api/review/categorization?${searchParams}`}>
+    <DataPage<PaginatedResult<CategorizationReviewRow>> title="Review" path={`/api/review/categorization?${searchParams}`}>
       {(result, options) => (
         <div className="space-y-6">
           <div className="rounded-lg border bg-muted/40 p-4 text-sm text-muted-foreground">
-            <h2 className="mb-1 font-medium text-foreground">A second look at categorized transactions</h2>
+            <h2 className="mb-1 font-medium text-foreground">A second look, if you like</h2>
             <p>
-              These transactions are worth reviewing because of their retailer, mapping, or amount.
-              The signals do not establish a category error. Transactions with more signals appear first;
-              amounts are ranked within each currency.
-            </p>
-            <p className="mt-2">
-              Confirming or changing a category saves a choice for that transaction only.
-              Categories and totals update by themselves after each choice.
+              These transactions have a category, but LedgerLift isn&apos;t sure about it. Most will be right.
+              What you confirm or change here counts only for that transaction.
             </p>
           </div>
           <FilterBar institutions={options.institutions} categories={options.categories} />

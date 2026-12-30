@@ -7,28 +7,31 @@ import dataclasses
 import logging
 import re
 import sqlite3
-import tempfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, closing
+from datetime import date
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Mount, Route
+from starlette.routing import Mount, Route, Router
 
-from ledgerlift import linking
+from ledgerlift import __version__, linking, pipeline
+from ledgerlift.config import LOG_NAME
 from ledgerlift.linking import NeedsAnswers
 from ledgerlift.parsers import STATEMENT_TYPES
 from ledgerlift.parsers.base import ParseError
 from ledgerlift.paths import Paths
 from ledgerlift.server.addresses import AddressGuard, error_response
+from ledgerlift.server.ledgers import Ledgers, why_not_replaceable
+from ledgerlift.server.requests import BadRequest, parse, receive_file
 from ledgerlift.server.settings import Settings, SettingsError
 from ledgerlift.server.ui import pages
 from ledgerlift.server.worker import Worker
@@ -40,16 +43,15 @@ from ledgerlift.services.filters import (
     parse_monthly_filters,
     parse_page,
 )
+from ledgerlift.services.rule_files import KINDS, RuleFileError, UnclearKind, export_zip, import_upload
+from ledgerlift.services.rule_preview import RuleDraft, preview_rule, rule_text
+from ledgerlift.services.unresolved import count_unresolved, group_page, unresolved_csv, unresolved_groups
 from ledgerlift.store import get_connection, list_source_files, rules_pending
 
 logger = logging.getLogger(__name__)
 
 Params = dict[str, str]
 Read = Callable[[sqlite3.Connection, Params], Any]
-
-
-class BadRequest(Exception):
-    """The request can't be understood. The message is shown to the user."""
 
 
 # --- Reads ----------------------------------------------------------------------
@@ -135,6 +137,19 @@ def _review_transfers(conn: sqlite3.Connection, params: Params) -> Any:
     }
 
 
+def _unresolved_kind(params: Params) -> str:
+    return "merchants" if params.get("what") == "merchants" else "categories"
+
+
+def _review_counts(conn: sqlite3.Connection, params: Params) -> Any:
+    """How many transactions each review page has."""
+    return {
+        "categorization": reads.categorization_review(conn, {}, 1, 1)["total"],
+        "unresolved": sum(group.count for group in unresolved_groups(conn, "categories")),
+        "transfers": reads.transfer_candidates(conn, {}, 1, 1)["total"],
+    }
+
+
 def _rules(conn: sqlite3.Connection, params: Params) -> Any:
     return {
         "merchantRules": rules.list_merchant_rules(conn),
@@ -168,7 +183,11 @@ READS: dict[str, Read] = {
     "/review/unresolved": lambda conn, params: reads.unresolved_transactions(
         conn, parse_filters(params), parse_page(params.get("page"))
     ),
+    "/review/unresolved/groups": lambda conn, params: group_page(
+        unresolved_groups(conn, _unresolved_kind(params)), parse_page(params.get("page"))
+    ),
     "/review/transfers": _review_transfers,
+    "/review/counts": _review_counts,
     "/filter-options": lambda conn, params: reads.filter_options(conn),
     "/statements": lambda conn, params: statements.list_statements(conn),
     "/coverage": lambda conn, params: coverage_report(conn),
@@ -176,6 +195,9 @@ READS: dict[str, Read] = {
     "/rules/accounts": lambda conn, params: {
         "accounts": rules.list_accounts(conn),
         "kinds": [{"id": kind.id, "label": kind.label} for kind in STATEMENT_TYPES.values()],
+    },
+    "/rules/merchants/suggestion": lambda conn, params: {
+        "text": rule_text([_required(params, "description")])
     },
     "/rules/merchants/impact": _impact("merchant_rule_id", "rule_label"),
     "/rules/categories/impact": _impact("category_rule_id", "rule_label"),
@@ -286,21 +308,7 @@ class SettingsBody(BaseModel):
     allowed_addresses: list[str]
 
 
-# --- Application ----------------------------------------------------------------
-
-
-def _describe(error: ValidationError) -> str:
-    return "; ".join(
-        ": ".join(filter(None, (".".join(map(str, e["loc"])), e["msg"].removeprefix("Value error, "))))
-        for e in error.errors()
-    )
-
-
-def _parse[M: BaseModel](model: type[M], body: bytes) -> M:
-    try:
-        return model.model_validate_json(body)
-    except ValidationError as exc:
-        raise BadRequest(_describe(exc)) from exc
+# --- Errors ---------------------------------------------------------------------
 
 
 def _handle_http_error(request: Request, exc: HTTPException) -> Response:
@@ -331,31 +339,11 @@ def _handle_unexpected(request: Request, exc: Exception) -> Response:
 
 
 async def _receive(request: Request, paths: Paths) -> tuple[Path, str]:
-    """Store an uploaded file next to the inbox's other files, or refuse it."""
+    """Store an uploaded statement next to the inbox's other files, or refuse it."""
     name = request.query_params.get("name") or ""
-    too_large = NotPossible(f"This file is larger than {imports.MAX_FILE_SIZE // 2**20} MB.")
-    announced = request.headers.get("content-length", "")
-    if announced.isdigit() and int(announced) > imports.MAX_FILE_SIZE:
-        raise too_large
-    paths.inbox.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=paths.inbox, prefix=".incoming-", delete=False) as fh:
-        partial = Path(fh.name)
-        try:
-            size, start = 0, b""
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > imports.MAX_FILE_SIZE:
-                    raise too_large
-                if len(start) < 4096:
-                    start += chunk[:4096]
-                fh.write(chunk)
-            if not size:
-                raise NotPossible("This file is empty.")
-            imports.check_first_bytes(name, start)
-        except BaseException:
-            fh.close()
-            partial.unlink(missing_ok=True)
-            raise
+    partial = await receive_file(
+        request, paths.inbox, imports.MAX_FILE_SIZE, lambda start: imports.check_first_bytes(name, start)
+    )
     return partial, name
 
 
@@ -375,7 +363,7 @@ def import_routes(
         return JSONResponse(item.describe(), status_code=201)
 
     async def change_item(request: Request) -> Response:
-        body = _parse(ImportChange, await request.body())
+        body = parse(ImportChange, await request.body())
         choice = body.account
         new = (choice.statement_type, choice.name) if choice and choice.statement_type else None
         await _run(worker, "check", lambda conn: inbox.change(
@@ -394,8 +382,15 @@ def import_routes(
         worker.submit("import", lambda conn: inbox.import_ready(conn, worker.progress, worker.stopping, only))
         return listing()
 
+    def count_uncategorized(request: Request) -> Response:
+        """How many transactions of the files just imported have no category yet."""
+        files = {item.id for item in inbox.items() if item.state == imports.IMPORTED}
+        with closing(get_connection(paths.db)) as conn:
+            return JSONResponse({"count": count_unresolved(conn, files)})
+
     return [
         Route("/imports", get_items, methods=["GET"]),
+        Route("/imports/uncategorized", count_uncategorized, methods=["GET"]),
         Route("/imports/files", add_file, methods=["POST"]),
         Route("/imports/start", start, methods=["POST"]),
         Route("/imports/{id}", change_item, methods=["PATCH"]),
@@ -417,7 +412,7 @@ def statement_routes(paths: Paths, worker: Worker, inbox: imports.Inbox) -> list
 
     async def change_statement(request: Request) -> Response:
         """Answers with what the user has to settle first. Without anything, the statement was moved."""
-        body = _parse(StatementChange, await request.body())
+        body = parse(StatementChange, await request.body())
         existing = body.account.existing
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -513,7 +508,7 @@ def statement_routes(paths: Paths, worker: Worker, inbox: imports.Inbox) -> list
         )
 
     async def merge_repeats(request: Request) -> Response:
-        body = _parse(Answers, await request.body())
+        body = parse(Answers, await request.body())
         return JSONResponse(await _run(
             worker, "merge", lambda conn: describe_repeats(statements.merge_repeats(conn, body.answers), conn)
         ))
@@ -530,74 +525,207 @@ def statement_routes(paths: Paths, worker: Worker, inbox: imports.Inbox) -> list
     ]
 
 
-def create_app(paths: Paths, port: int) -> Starlette:
-    """Build the app for a ledger that init_db has already prepared.
+# --- Files to download, and rule files ------------------------------------------
 
-    `port` is the one the server listens on. It is part of the addresses to accept.
-    """
-    settings = Settings(paths.settings)
-    write_lock = Lock()  # held for one short write at a time
-    worker = Worker(paths)
-    inbox = imports.Inbox(paths)
 
-    def prepare() -> None:
-        with closing(get_connection(paths.db)) as conn:
-            waiting = inbox.load(conn)
-        worker.start()
+def _attachment(content: bytes, name: str, media_type: str) -> Response:
+    return Response(
+        content, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{name}"'}
+    )
+
+
+Download = tuple[bytes, str, str]  # content, file name, media type
+
+
+def _export(conn: sqlite3.Connection, params: Params) -> Download:
+    kind = "json" if params.get("format") == "json" else "csv"
+    net = params.get("net") == "1"
+    name = f"ledgerlift-transactions{'-without-transfers' if net else ''}-{date.today().isoformat()}.{kind}"
+    media_type = "application/json" if kind == "json" else "text/csv"
+    return pipeline.export_content(conn, kind, net), name, media_type
+
+
+def _export_unresolved(conn: sqlite3.Connection, params: Params) -> Download:
+    what = _unresolved_kind(params)
+    name = "merchants-without-a-rule.csv" if what == "merchants" else "uncategorized.csv"
+    return unresolved_csv(unresolved_groups(conn, what)), f"ledgerlift-{name}", "text/csv"
+
+
+def _export_rules(conn: sqlite3.Connection, params: Params) -> Download:
+    return export_zip(conn), f"ledgerlift-rules-{date.today().isoformat()}.zip", "application/zip"
+
+
+DOWNLOADS: dict[str, Callable[[sqlite3.Connection, Params], Download]] = {
+    "/export": _export,
+    "/review/unresolved/export": _export_unresolved,
+    "/rules/export": _export_rules,
+}
+
+
+# --- One open ledger ------------------------------------------------------------
+
+
+class OpenLedger:
+    """A ledger that init_db has already prepared, with its background work and its API."""
+
+    def __init__(self, paths: Paths, sample: bool = False) -> None:
+        self.paths = paths
+        self._sample = sample
+        self.worker = Worker(paths)
+        self._inbox = imports.Inbox(paths)
+        self._write_lock = Lock()  # held for one short write at a time
+        self.routes = Router(self._routes())
+
+    def start(self) -> None:
+        with closing(get_connection(self.paths.db)) as conn:
+            waiting = self._inbox.load(conn)
+        self.worker.start()
         if waiting:
-            check_files()
+            self._check_files()
 
-    def check_files() -> None:
-        worker.submit("check", lambda conn: inbox.check(
-            conn, worker.progress, worker.stopping, more_coming=lambda: worker.queued("check")
+    def stop(self) -> None:
+        self.worker.stop()
+
+    def _check_files(self) -> None:
+        self.worker.submit("check", lambda conn: self._inbox.check(
+            conn, self.worker.progress, self.worker.stopping, more_coming=lambda: self.worker.queued("check")
         ))
 
-    @asynccontextmanager
-    async def lifespan(app: Starlette) -> AsyncIterator[None]:
-        await run_in_threadpool(prepare)
-        yield
-        await run_in_threadpool(worker.stop)
-
-    def reading(read: Read) -> Callable:
+    def _reading(self, respond: Callable[[sqlite3.Connection, Params], Response]) -> Callable:
         def endpoint(request: Request) -> Response:
-            with closing(get_connection(paths.db)) as conn:
-                return JSONResponse(read(conn, first_values(request.query_params.multi_items())))
+            with closing(get_connection(self.paths.db)) as conn:
+                return respond(conn, first_values(request.query_params.multi_items()))
 
         return endpoint
 
-    def changing_rules(change: Callable[[sqlite3.Connection], Any]) -> Any:
-        with write_lock, closing(get_connection(paths.db)) as conn:
+    def _change_rules(self, change: Callable[[sqlite3.Connection], Any]) -> Any:
+        with self._write_lock, closing(get_connection(self.paths.db)) as conn:
             result = change(conn)
             if rules_pending(conn):
-                worker.request_refresh()
+                self.worker.request_refresh()
         return result
 
-    def saving(key: str, model: type[BaseModel], save: Save) -> Callable:
+    def _saving(self, key: str, model: type[BaseModel], save: Save) -> Callable:
         async def endpoint(request: Request) -> Response:
-            entry = _parse(model, await request.body())
-            saved = await run_in_threadpool(changing_rules, lambda conn: save(conn, entry))
+            entry = parse(model, await request.body())
+            saved = await run_in_threadpool(self._change_rules, lambda conn: save(conn, entry))
             return JSONResponse({key: saved})
 
         return endpoint
 
-    def deleting(delete: Read) -> Callable:
+    def _deleting(self, delete: Read) -> Callable:
         def endpoint(request: Request) -> Response:
             params = first_values(request.query_params.multi_items())
-            return JSONResponse(changing_rules(lambda conn: delete(conn, params)))
+            return JSONResponse(self._change_rules(lambda conn: delete(conn, params)))
 
         return endpoint
 
-    def get_status(request: Request) -> Response:
-        return JSONResponse(worker.status())
+    def _downloading(self, make: Callable[[sqlite3.Connection, Params], Download]) -> Callable:
+        def respond(conn: sqlite3.Connection, params: Params) -> Response:
+            content, name, media_type = make(conn, params)
+            if self._sample:  # nobody should take it for their own data later
+                name = name.replace("ledgerlift-", "ledgerlift-sample-", 1)
+            return _attachment(content, name, media_type)
+
+        return self._reading(respond)
+
+    async def _preview_rule(self, request: Request) -> Response:
+        draft = parse(RuleDraft, await request.body())
+
+        def work() -> dict[str, Any]:
+            with closing(get_connection(self.paths.db)) as conn:
+                return preview_rule(conn, draft)
+
+        return JSONResponse(await run_in_threadpool(work))
+
+    async def _import_rules(self, request: Request) -> Response:
+        """Replace rules with those of a file. With preview=1, only say what that would change.
+
+        If the file could hold several kinds of rules, answers with those, to be sent back as `kind`.
+        """
+        name = request.query_params.get("name") or ""
+        preview = request.query_params.get("preview") == "1"
+        kind = request.query_params.get("kind")
+        if kind is not None and kind not in KINDS:
+            raise BadRequest("LedgerLift doesn't know this kind of rules")
+        content = await request.body()
+        try:
+            changes = await run_in_threadpool(
+                self._change_rules, lambda conn: import_upload(conn, name, content, keep=not preview, kind=kind)
+            )
+        except UnclearKind as exc:
+            return JSONResponse({"changes": [], "kinds": [{"id": kind, "label": KINDS[kind]} for kind in exc.kinds]})
+        return JSONResponse({"changes": changes, "kinds": []})
+
+    def _status(self, request: Request) -> Response:
+        return JSONResponse({**self.worker.status(), "sample": self._sample})
+
+    def _routes(self) -> list[Route]:
+        routes = [
+            Route("/status", self._status, methods=["GET"]),
+            *(
+                Route(path, self._reading(lambda conn, params, read=read: JSONResponse(read(conn, params))), methods=["GET"])
+                for path, read in READS.items()
+            ),
+        ]
+        routes += [Route(path, self._downloading(download), methods=["GET"]) for path, download in DOWNLOADS.items()]
+        for path, (key, model, save, delete) in RULE_CHANGES.items():
+            routes.append(Route(path, self._saving(key, model, save), methods=["POST"]))
+            routes.append(Route(path, self._deleting(delete), methods=["DELETE"]))
+        routes.append(Route("/rules/merchants/preview", self._preview_rule, methods=["POST"]))
+        routes.append(Route("/rules/import", self._import_rules, methods=["POST"]))
+        routes += import_routes(self.paths, self.worker, self._inbox, self._check_files)
+        routes += statement_routes(self.paths, self.worker, self._inbox)
+        return routes
+
+
+# --- Application ----------------------------------------------------------------
+
+_LOG_SHOWN = 10 * 2**20  # only the end of a long log is downloaded
+
+
+def app_routes(paths: Paths, settings: Settings) -> list[Route]:
+    """What belongs to the app on this computer, whichever ledger is open."""
+
+    def get_info(request: Request) -> Response:
+        return JSONResponse({
+            "version": __version__,
+            "locations": {
+                "ledger": str(paths.db),
+                "statements": str(paths.raw),
+                "drop_folder": str(paths.statements),
+                "backups": str(paths.backups),
+            },
+            "set_by": paths.db_env_var,
+            "replace_blocked": why_not_replaceable(paths),
+        })
+
+    def get_log(request: Request) -> Response:
+        try:
+            with open(paths.logs / LOG_NAME, "rb") as fh:
+                fh.seek(max(0, fh.seek(0, 2) - _LOG_SHOWN))
+                content = fh.read()
+        except OSError as exc:
+            raise NotPossible("There is no log yet.") from exc
+        return _attachment(content, LOG_NAME, "text/plain")
+
+    def quit_app(request: Request) -> Response:
+        stop = getattr(request.app.state, "stop", None)
+        if stop is None:
+            raise NotPossible("LedgerLift can't close itself here.")
+        stop()
+        return JSONResponse({})
 
     def get_settings(request: Request) -> Response:
         return JSONResponse({"allowed_addresses": settings.allowed_addresses()})
 
+    lock = Lock()
+
     async def put_settings(request: Request) -> Response:
-        body = _parse(SettingsBody, await request.body())
+        body = parse(SettingsBody, await request.body())
 
         def work() -> list[str]:
-            with write_lock:
+            with lock:
                 return settings.set_allowed_addresses(body.allowed_addresses)
 
         try:
@@ -605,23 +733,37 @@ def create_app(paths: Paths, port: int) -> Starlette:
         except ValueError as exc:
             raise BadRequest(str(exc)) from exc
 
-    routes = [Route(path, reading(read), methods=["GET"]) for path, read in READS.items()]
-    for path, (key, model, save, delete) in RULE_CHANGES.items():
-        routes.append(Route(path, saving(key, model, save), methods=["POST"]))
-        routes.append(Route(path, deleting(delete), methods=["DELETE"]))
-    routes += import_routes(paths, worker, inbox, check_files)
-    routes += statement_routes(paths, worker, inbox)
-    routes.append(Route("/status", get_status, methods=["GET"]))
-    routes.append(Route("/settings", get_settings, methods=["GET"]))
-    routes.append(Route("/settings", put_settings, methods=["PUT"]))
+    return [
+        Route("/info", get_info, methods=["GET"]),
+        Route("/log", get_log, methods=["GET"]),
+        Route("/quit", quit_app, methods=["POST"]),
+        Route("/settings", get_settings, methods=["GET"]),
+        Route("/settings", put_settings, methods=["PUT"]),
+    ]
 
+
+def create_app(paths: Paths, port: int) -> Starlette:
+    """Build the app for a ledger that init_db has already prepared.
+
+    `port` is the one the server listens on. It is part of the addresses to accept.
+    """
+    settings = Settings(paths.settings)
+    ledgers = Ledgers(paths, OpenLedger)
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        async with ledgers.running():
+            yield
+
+    api = Router([*app_routes(paths, settings), *ledgers.endpoints(), Mount("/", app=ledgers)])
     return Starlette(
-        routes=[Mount("/api", routes=routes), Mount("/", app=pages())],
+        routes=[Mount("/api", app=api), Mount("/", app=pages())],
         lifespan=lifespan,
         middleware=[Middleware(AddressGuard, port=port, settings=settings)],
         exception_handlers={
             HTTPException: _handle_http_error,
             BadRequest: _handle_bad_request,
+            RuleFileError: _handle_not_possible,
             NotPossible: _handle_not_possible,
             SettingsError: _handle_settings_error,
             Exception: _handle_unexpected,

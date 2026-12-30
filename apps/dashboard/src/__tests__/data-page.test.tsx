@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DataPage from "@/components/layout/data-page";
 import { ConfirmDeleteDialog } from "@/components/rules/confirm-delete-dialog";
 import { CreateRuleDialog } from "@/components/rules/create-rule-dialog";
+import { escapeText, fromWholeWords, plainText, readable, wholeWords } from "@/lib/patterns";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/" }));
 
@@ -144,7 +145,7 @@ describe("rule dialogs", () => {
     change = rejected;
     await mount(<CreateRuleDialog mode={{ kind: "category-rule", initial: rule }} trigger={<button>Edit</button>} />);
     await act(async () => { button("Edit").click(); });
-    await act(async () => { button("Save rule").click(); });
+    await act(async () => { button("Save").click(); });
     expect(document.body.textContent).toContain("not a valid regular expression: missing )");
   });
 
@@ -153,8 +154,50 @@ describe("rule dialogs", () => {
     change = (_, init) => { body = JSON.parse(String(init.body)); return Response.json({}); };
     await mount(<CreateRuleDialog mode={{ kind: "category-rule", initial: rule }} trigger={<button>Edit</button>} />);
     await act(async () => { button("Edit").click(); });
-    await act(async () => { button("Save rule").click(); });
+    await act(async () => { button("Save").click(); });
     expect(body).toEqual(rule);
+  });
+
+  async function type(label: string, value: string) {
+    const field = [...document.querySelectorAll("label")].find((el) => el.textContent === label)!;
+    const input = document.getElementById(field.htmlFor) as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("shows what a rule covers before it can be saved, and saves what was shown", async () => {
+    const sent: [string, Record<string, unknown>][] = [];
+    change = (path, init) => {
+      sent.push([path, JSON.parse(String(init.body))]);
+      return Response.json({ priority: 91, count: 3, similar: 0, changed: 2, renamed: 3, more: 0, examples: [{ description: "TEA SHOP", category: "Dining", merchant: "Tea Shop", count: 3 }] });
+    };
+    await mount(<CreateRuleDialog mode={{ kind: "merchant-rule", from: { description: "TEA HOUSE 12", match: "tea", needsCategory: true } }} trigger={<button>New</button>} />);
+    await act(async () => { button("New").click(); });
+    expect(button("Save").disabled).toBe(true);
+    await type("Merchant name", "Tea");
+    await type("Category", "Dining");
+    await wait(400);
+    expect(document.body.textContent).toContain("covers 3 transactions. It changes the merchant name of 3 and the category of 2");
+    expect(document.body.textContent).toContain("TEA SHOP (now Tea Shop, Dining)");
+    await act(async () => { button("Save").click(); });
+    const match = { type: "regex", pattern: "(?<!\\w)tea(?!\\w)" };
+    expect(sent.at(-2)).toEqual(["/api/rules/merchants/preview", { match, merchant: "Tea", category: "Dining", group: "TEA HOUSE 12" }]);
+    expect(sent.at(-1)).toEqual(["/api/rules/merchants", { id: "tea", priority: 91, match, canonical_merchant: "Tea", category: "Dining" }]);
+  });
+
+  it("gives each correction its own ID, so that none replaces another", async () => {
+    const ids: string[] = [];
+    change = (_, init) => { ids.push(JSON.parse(String(init.body)).id); return Response.json({}); };
+    await mount(<CreateRuleDialog mode={{ kind: "category-override", initial: { pattern: "a" }, about: "a" }} trigger={<button>Set</button>} />);
+    for (let i = 0; i < 2; i++) {
+      await act(async () => { button("Set").click(); });
+      await type("Category", "Dining");
+      await act(async () => { button("Save").click(); });
+      await wait(10);
+    }
+    expect(new Set(ids).size).toBe(2);
   });
 
   it("shows the reason a deletion failed", async () => {
@@ -164,4 +207,15 @@ describe("rule dialogs", () => {
     await act(async () => { button("Delete").click(); });
     expect(document.body.textContent).toContain("not a valid regular expression: missing )");
   });
+});
+
+it("reads back the text that rules were made from", () => {
+  for (const text of ["joe's (bar) & grill", "a.b*c", "#4417", "tea"]) {
+    expect(fromWholeWords(wholeWords(text))).toBe(text);
+    expect(plainText(escapeText(text))).toBe(text);
+  }
+  expect(plainText("whole ?foods|wfm")).toBeNull();
+  expect(readable("^(?:CHECK\\ 12|A\\|B)$")).toBe("CHECK 12 or A|B");
+  expect(readable("(?i)(official checks? charge|thank.*you|\\bwhole\\s+foods)")).toBe("official check(s) charge or thank … you or whole foods");
+  expect(readable("a(b|c)+")).toBe("a(b|c)+");
 });

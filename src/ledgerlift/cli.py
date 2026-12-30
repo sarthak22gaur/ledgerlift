@@ -23,7 +23,7 @@ if _checkout is not None:
     load_dotenv(_checkout / ".env")
 
 from ledgerlift import __version__
-from ledgerlift.config import LOG_DATE_FORMAT, LOG_FORMAT
+from ledgerlift.config import LOG_DATE_FORMAT, LOG_FORMAT, LOG_NAME
 from ledgerlift.migrations import SchemaError, needs_upgrade
 from ledgerlift.store import get_connection, init_db
 from ledgerlift.writer_lock import LedgerInUseError, writer_lock
@@ -50,7 +50,7 @@ def setup_logging(paths: Paths, verbose: bool = False, quiet: bool = False) -> N
     console.setFormatter(logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT))
     root_logger.addHandler(console)
 
-    log_file = paths.logs / "ledgerlift.log"
+    log_file = paths.logs / LOG_NAME
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(logging.Formatter(LOG_FORMAT, LOG_DATE_FORMAT))
@@ -601,18 +601,20 @@ def enrich(paths: Paths, institution: str | None, account: str | None, force: bo
 )
 @click.pass_obj
 def backup_zip_cmd(paths: Paths, out: Path | None) -> None:
-    """Zip the database and statement files with a date-stamped filename."""
+    """Zip the database and statement files with a date-stamped filename. Never replaces a file."""
     from datetime import date
     from ledgerlift.backup import create_backup
 
-    default_name = f"ledgerlift-backup-{date.today().isoformat()}.zip"
-
-    if out is None:
-        out = Path.home() / "Desktop" / default_name
-    elif out.is_dir() or (not out.exists() and out.suffix == ""):
-        out = out / default_name
-
-    out = out.expanduser().resolve()
+    out = (Path.home() / "Desktop" if out is None else out.expanduser()).resolve()
+    if out.is_dir() or (not out.exists() and out.suffix == ""):
+        folder, name = out, f"ledgerlift-backup-{date.today().isoformat()}"
+        out = folder / f"{name}.zip"
+        number = 2
+        while out.exists():
+            out = folder / f"{name}-{number}.zip"
+            number += 1
+    elif out.exists():
+        raise click.ClickException(f"{out} already exists. Choose another name.")
     click.echo(f"Backing up {paths.db} and {paths.raw}")
     click.echo(f"  -> {out}")
     with _ledger_errors():

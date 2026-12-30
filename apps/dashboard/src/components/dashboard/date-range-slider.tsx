@@ -51,11 +51,21 @@ export default function DateRangeSlider({ minDate, maxDate }: DateRangeSliderPro
   const currentStart = searchParams.get("startDate");
   const currentEnd = searchParams.get("endDate");
 
-  const startIdx = currentStart ? toMonthIndex(currentStart) : minIdx;
-  const endIdx = currentEnd ? toMonthIndex(currentEnd) : maxIdx;
+  const within = (idx: number) => Math.min(Math.max(idx, minIdx), maxIdx);
+  const startIdx = currentStart ? within(toMonthIndex(currentStart)) : minIdx;
+  const endIdx = currentEnd ? within(toMonthIndex(currentEnd)) : maxIdx;
 
   const [localStart, setLocalStart] = useState(startIdx);
   const [localEnd, setLocalEnd] = useState(endIdx);
+
+  // Follow a range that was changed elsewhere, such as with the browser's Back button.
+  const range = `${startIdx}/${endIdx}`;
+  const [shown, setShown] = useState(range);
+  if (shown !== range) {
+    setShown(range);
+    setLocalStart(startIdx);
+    setLocalEnd(endIdx);
+  }
 
   const isFiltered = currentStart || currentEnd;
 
@@ -131,6 +141,8 @@ export default function DateRangeSlider({ minDate, maxDate }: DateRangeSliderPro
           {/* Start thumb */}
           <input
             type="range"
+            aria-label="From month"
+            aria-valuetext={startLabel}
             min={minIdx}
             max={maxIdx}
             value={localStart}
@@ -142,13 +154,16 @@ export default function DateRangeSlider({ minDate, maxDate }: DateRangeSliderPro
             }}
             onMouseUp={() => { applyRange(localStart, localEnd); }}
             onTouchEnd={() => { applyRange(localStart, localEnd); }}
-            className="absolute inset-x-0 appearance-none bg-transparent pointer-events-none [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-background [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:cursor-grab [&::-webkit-slider-thumb]:active:cursor-grabbing [&::-webkit-slider-thumb]:hover:scale-125 [&::-webkit-slider-thumb]:transition-transform [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-primary [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-background [&::-moz-range-thumb]:shadow-md [&::-moz-range-thumb]:cursor-grab"
+            onKeyUp={(e) => { if (e.key !== "Tab") applyRange(localStart, localEnd); }}
+            className="absolute inset-x-0 rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring appearance-none bg-transparent pointer-events-none [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-background [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:cursor-grab [&::-webkit-slider-thumb]:active:cursor-grabbing [&::-webkit-slider-thumb]:hover:scale-125 [&::-webkit-slider-thumb]:transition-transform [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-primary [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-background [&::-moz-range-thumb]:shadow-md [&::-moz-range-thumb]:cursor-grab"
             style={{ zIndex: localStart === localEnd ? 2 : 1 }}
           />
 
           {/* End thumb */}
           <input
             type="range"
+            aria-label="To month"
+            aria-valuetext={endLabel}
             min={minIdx}
             max={maxIdx}
             value={localEnd}
@@ -160,13 +175,14 @@ export default function DateRangeSlider({ minDate, maxDate }: DateRangeSliderPro
             }}
             onMouseUp={() => { applyRange(localStart, localEnd); }}
             onTouchEnd={() => { applyRange(localStart, localEnd); }}
-            className="absolute inset-x-0 appearance-none bg-transparent pointer-events-none [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-background [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:cursor-grab [&::-webkit-slider-thumb]:active:cursor-grabbing [&::-webkit-slider-thumb]:hover:scale-125 [&::-webkit-slider-thumb]:transition-transform [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-primary [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-background [&::-moz-range-thumb]:shadow-md [&::-moz-range-thumb]:cursor-grab"
+            onKeyUp={(e) => { if (e.key !== "Tab") applyRange(localStart, localEnd); }}
+            className="absolute inset-x-0 rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring appearance-none bg-transparent pointer-events-none [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-background [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:cursor-grab [&::-webkit-slider-thumb]:active:cursor-grabbing [&::-webkit-slider-thumb]:hover:scale-125 [&::-webkit-slider-thumb]:transition-transform [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-primary [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-background [&::-moz-range-thumb]:shadow-md [&::-moz-range-thumb]:cursor-grab"
             style={{ zIndex: 2 }}
           />
         </div>
 
         {/* Min/max labels */}
-        <div className="flex justify-between text-[10px] text-muted-foreground mt-0.5 px-0.5">
+        <div className="flex justify-between text-xs text-muted-foreground mt-0.5 px-0.5">
           <span>{formatLabel(fromMonthIndex(minIdx))}</span>
           <span>{formatLabel(fromMonthIndex(maxIdx))}</span>
         </div>

@@ -2,6 +2,7 @@
 
 import { useSearchParams } from "next/navigation";
 import DataPage from "@/components/layout/data-page";
+import { AccountsEditor, type AccountsData } from "@/components/statements/accounts-editor";
 import { cn } from "@/lib/utils";
 import {
   Table,
@@ -12,7 +13,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { useAccountLabels } from "@/lib/api";
+import { useAccountLabels, useApi } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatInstitution, formatAccountType } from "@/lib/display-names";
 import type { AccountSummary } from "@/server/data/types";
@@ -20,33 +21,31 @@ import type { AccountSummary } from "@/server/data/types";
 export default function AccountsPage() {
   const searchParams = useSearchParams();
   const accountLabel = useAccountLabels();
+  const editable = useApi<AccountsData>("/api/rules/accounts");
 
   return (
-    <DataPage<AccountSummary[]> title="Accounts" path={`/api/accounts?${searchParams}`}>
+    <DataPage<AccountSummary[]> title="Statements" path={`/api/accounts?${searchParams}`} worksWithoutTransactions>
       {(accounts) => (
-        <div className="space-y-4">
-          {accounts.length === 0 ? (
-            <div className="text-center text-muted-foreground py-12">
-              No accounts found.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
+        <div className="mx-auto max-w-5xl space-y-8">
+          {editable.error && <p role="alert" className="text-sm text-destructive">{editable.error.message}</p>}
+          {editable.data && <AccountsEditor {...editable.data} />}
+          {accounts.length > 0 && (
+            <section aria-labelledby="flows-heading" className="overflow-x-auto">
+              <h2 id="flows-heading" className="mb-1 text-base font-semibold">Money in and out</h2>
               <p className="mb-3 text-xs text-muted-foreground">
-                Income and Expenses exclude matched internal transfers between your tracked
-                accounts. Credit cards additionally exclude payments received from a linked
-                bank account. Unmatched transfers (e.g. wires to/from external accounts
-                we don&apos;t track, Zelle to other people) still count as real flows.
+                Transfers and card payments between the accounts you added are left out. Money sent
+                to other people or accounts counts.
               </p>
               <Table className="table-fixed min-w-[750px]">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[22%]">Institution</TableHead>
+                    <TableHead className="w-[22%]">Bank</TableHead>
                     <TableHead className="w-[18%]">Account</TableHead>
                     <TableHead className="w-[12%]">Type</TableHead>
                     <TableHead className="w-[10%] text-right">Transactions</TableHead>
                     <TableHead className="w-[14%] text-right">Income</TableHead>
                     <TableHead className="w-[14%] text-right">Expenses</TableHead>
-                    <TableHead className="w-[10%] text-right">Net Flow</TableHead>
+                    <TableHead className="w-[10%] text-right">Left over</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -68,18 +67,18 @@ export default function AccountsPage() {
                         <TableCell className="text-right tabular-nums">
                           {acct.transaction_count.toLocaleString()}
                         </TableCell>
-                        <TableCell className="text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                        <TableCell className="text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
                           {formatCurrency(acct.total_income)}
                         </TableCell>
-                        <TableCell className="text-right font-mono tabular-nums text-red-600 dark:text-red-400">
+                        <TableCell className="text-right font-mono tabular-nums text-red-700 dark:text-red-400">
                           {formatCurrency(acct.total_expenses)}
                         </TableCell>
                         <TableCell
                           className={cn(
                             "text-right font-mono tabular-nums font-medium",
                             net >= 0
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : "text-red-600 dark:text-red-400"
+                              ? "text-emerald-700 dark:text-emerald-400"
+                              : "text-red-700 dark:text-red-400"
                           )}
                         >
                           {formatCurrency(net)}
@@ -89,7 +88,7 @@ export default function AccountsPage() {
                   })}
                 </TableBody>
               </Table>
-            </div>
+            </section>
           )}
         </div>
       )}

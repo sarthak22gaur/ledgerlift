@@ -1,4 +1,7 @@
-"""Generate made-up ledgers. The same input always gives the same database."""
+"""Generate made-up ledgers, for tests and for the app's sample data.
+
+The same input always gives the same database.
+"""
 
 from __future__ import annotations
 
@@ -13,8 +16,9 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from ledgerlift import migrations
+from ledgerlift import migrations, pipeline, store
 from ledgerlift.accounts import ensure_account
+from ledgerlift.paths import HOME_ENV_VAR, Paths, resolve_paths
 
 _CREATED_AT = "2020-01-01T00:00:00+00:00"
 _OPENING_BALANCE = 2500.0
@@ -261,3 +265,48 @@ def household(start: date, months: int, seed: int = 1) -> list[Entry]:
                 None, "roommate", "roommate", type="ach",
             ))
     return entries
+
+
+# --- The app's sample data ------------------------------------------------------
+
+
+def sample_paths(paths: Paths) -> Paths:
+    """The sample ledger has a home folder of its own, so nothing in it is shared with the real one."""
+    return resolve_paths({HOME_ENV_VAR: str(paths.settings.parent / "demo")})
+
+
+def create_sample(paths: Paths, today: date | None = None) -> Paths:
+    """Make a new sample ledger: a year of one household's finances, up to last month."""
+    sample = sample_paths(paths)
+    for suffix in ("", "-wal", "-shm"):  # a crash can leave the last one behind
+        sample.db.with_name(sample.db.name + suffix).unlink(missing_ok=True)
+    sample.db.parent.mkdir(parents=True, exist_ok=True)
+    first = (today or date.today()).replace(day=1)
+    build_ledger(sample.db, household(date(first.year - 1, first.month, 1), 12))
+    store.init_db(paths=sample)
+    with closing(store.get_connection(sample.db)) as conn:
+        with conn:
+            _insert(conn, "merchant_rules", [
+                {
+                    "id": merchant.lower().replace(" ", "_"), "priority": 1000, "match_type": "contains",
+                    "match_pattern": text, "canonical_merchant": merchant, "category": category,
+                    "subcategory": subcategory, "source": "user",
+                }
+                for merchant, text, category, subcategory in _INVENTED
+            ])
+            store.mark_rules_changed(conn)
+        # With the real rules, so that editing one doesn't change anything else.
+        pipeline.refresh(conn, sample)
+    return sample
+
+
+# Names that the built-in rules can't know.
+_INVENTED = (
+    ("Northwind", "NORTHWIND PAYROLL", "Income", "Salary"),
+    ("Oakwood Apartments", "OAKWOOD APARTMENTS", "Rent / Housing", None),
+    ("Bright Electric", "BRIGHT ELECTRIC", "Utilities", None),
+    ("Blue Door Cafe", "BLUE DOOR CAFE", "Dining", "Coffee"),
+    ("Noodle House", "NOODLE HOUSE", "Dining", None),
+    ("City Transit", "CITY TRANSIT", "Transportation", "Transit"),
+    ("Roommate", "ZELLE FROM ROOMMATE", "Reimbursement", None),
+)

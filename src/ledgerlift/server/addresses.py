@@ -25,9 +25,8 @@ _PAGE = """<!doctype html>
 <body style="font-family: system-ui, sans-serif; max-width: 40rem; margin: 4rem auto; padding: 0 1rem">
 <h1>This address isn't allowed</h1>
 <p>LedgerLift was opened as <strong>{host}</strong>, which is not on its list of allowed addresses.</p>
-<p>If you set this address up yourself, add its name to <code>allowed_addresses</code> in
-<code>settings.json</code>, in the LedgerLift folder on the computer that runs it. Then reload this page.</p>
-<pre>{{"allowed_addresses": ["my-mac.example.ts.net"]}}</pre>
+<p>If you set this address up yourself, open LedgerLift on the computer that runs it. Add the name under
+Settings, About, Other addresses. Then reload this page.</p>
 <p>Anyone who can reach an allowed address can read and change everything. There is no login.</p>
 </body>
 </html>

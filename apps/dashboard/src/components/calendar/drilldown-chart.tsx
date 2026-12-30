@@ -8,6 +8,7 @@ import {
   TooltipComponent,
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
+import Link from "next/link";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { useChartColors } from "@/components/charts/use-chart-colors";
@@ -141,14 +142,14 @@ export default function DrilldownChart(props: DrilldownChartProps) {
     ],
   };
 
+  // Bars can only be clicked, so each of them also has a link.
+  const targets = props.mode === "year"
+    ? props.data.map(({ year }) => ({ label: year, href: buildHref({ year }, ["month", "day"]) }))
+    : MONTH_LABELS.map((label, index) => ({ label, href: buildHref({ month: String(index + 1).padStart(2, "0") }, ["day"]) }));
+
   function handleClick(param: EChartsParam) {
-    if (props.mode === "year") {
-      const year = props.data[param.dataIndex]?.year;
-      if (year) router.push(buildHref({ year }, ["month", "day"]));
-    } else {
-      const month = String(param.dataIndex + 1).padStart(2, "0");
-      router.push(buildHref({ month }, ["day"]));
-    }
+    const target = targets[param.dataIndex];
+    if (target) router.push(target.href);
   }
 
   if (isEmpty) {
@@ -180,9 +181,11 @@ export default function DrilldownChart(props: DrilldownChartProps) {
           opts={{ renderer: "canvas" }}
           onEvents={{ click: handleClick }}
         />
-        <p className="mt-2 text-center text-xs text-muted-foreground">
-          Click a bar to drill down
-        </p>
+        <nav aria-label={props.mode === "year" ? "Years" : "Months"} className="mt-2 flex flex-wrap justify-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {targets.map(({ label, href }) => (
+            <Link key={label} href={href} className="underline underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">{label}</Link>
+          ))}
+        </nav>
       </CardContent>
     </Card>
   );

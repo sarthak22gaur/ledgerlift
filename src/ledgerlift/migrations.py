@@ -358,7 +358,8 @@ def snapshot(source: Path, dest: Path) -> None:
 def check_integrity(conn: sqlite3.Connection) -> None:
     result = conn.execute("PRAGMA integrity_check").fetchone()[0]
     if result != "ok":
-        raise SchemaError(f"The database failed its integrity check: {result}")
+        logger.error("The database failed its integrity check: %s", result)
+        raise SchemaError("This ledger is damaged: its database failed the integrity check.")
 
 
 def _save_automatic_copy(db: Path, backups: Path, version: int) -> Path:

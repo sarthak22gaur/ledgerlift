@@ -11,6 +11,8 @@ import {
 import Sidebar from "@/components/layout/sidebar";
 import Header from "@/components/layout/header";
 import { RefreshError } from "@/components/layout/refresh-status";
+import SampleBar from "@/components/layout/sample-bar";
+import SectionTabs from "@/components/layout/section-tabs";
 
 type AppShellProps = {
   pageTitle: string;
@@ -29,7 +31,7 @@ export default function AppShell({ pageTitle, children }: AppShellProps) {
 
       {/* Mobile sidebar (sheet) */}
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-        <div className="flex flex-1 flex-col overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <Header pageTitle={pageTitle}>
             <SheetTrigger
               render={
@@ -45,12 +47,14 @@ export default function AppShell({ pageTitle, children }: AppShellProps) {
             </SheetTrigger>
           </Header>
 
+          <SampleBar />
           <RefreshError />
-          <main className="flex-1 overflow-y-auto p-6">{children}</main>
+          <SectionTabs />
+          <main tabIndex={0} className="flex-1 overflow-y-auto p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:p-6">{children}</main>
         </div>
 
-        <SheetContent side="left" className="w-60 p-0">
-          <Sidebar className="border-r-0" />
+        <SheetContent side="left" className="w-60 p-0" aria-label="Navigation">
+          <Sidebar className="border-r-0" onNavigate={() => setMobileOpen(false)} />
         </SheetContent>
       </Sheet>
     </div>

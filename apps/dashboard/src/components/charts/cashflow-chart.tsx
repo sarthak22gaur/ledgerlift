@@ -151,7 +151,7 @@ export default function CashflowChart({ data }: CashflowChartProps) {
         animationDelay: 200,
       },
       {
-        name: "Net",
+        name: "Left over",
         type: "line",
         data: data.map((d) => d.net),
         smooth: true,
@@ -176,7 +176,7 @@ export default function CashflowChart({ data }: CashflowChartProps) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Monthly Cashflow</CardTitle>
+        <CardTitle>Income and expenses by month</CardTitle>
       </CardHeader>
       <CardContent>
         <ReactEChartsCore

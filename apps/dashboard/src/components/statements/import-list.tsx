@@ -161,6 +161,33 @@ function ImportRow({ item, busy, current, onChange, onRemove, onImport }: RowPro
   );
 }
 
+/** What an import did, and what to do next. */
+function Results({ items }: { items: ImportItem[] }) {
+  const uncategorized = useApi<{ count: number }>("/api/imports/uncategorized").data?.count ?? 0;
+  const added = items.reduce((sum, item) => sum + (item.counts?.new ?? item.transactions ?? 0), 0);
+  const balances = (matches: boolean | null) => items.filter((item) => item.balance?.matches === matches).length;
+  const [matching, wrong, unknown] = [balances(true), balances(false), balances(null)];
+  return (
+    <div className="space-y-3 rounded-lg border bg-muted/50 p-4 text-sm">
+      <h3 className="font-semibold">{count(items.length, "file")} imported, {count(added, "transaction")} added</h3>
+      <ul className="space-y-1">
+        {matching > 0 && <li>{wrong + unknown === 0 ? "All balances match." : `${count(matching, "statement")}: the balances match.`}</li>}
+        {wrong > 0 && <li className="font-medium">{count(wrong, "statement")}: the balances don&apos;t add up, so something may be missing. See below.</li>}
+        {unknown > 0 && <li>{count(unknown, "statement")}: the balances can&apos;t be checked.</li>}
+        <li>
+          {uncategorized > 0
+            ? <>{count(uncategorized, "new transaction")} {uncategorized === 1 ? "has" : "have"} no category yet. <Link href="/review/unresolved" className="underline underline-offset-4">Review {uncategorized === 1 ? "it" : "them"}</Link></>
+            : "Every new transaction has a category."}
+        </li>
+      </ul>
+      <div className="flex flex-wrap gap-2">
+        <Link href="/monthly" className={buttonVariants()}>See your spending</Link>
+        <Link href="/review/categorization" className={buttonVariants({ variant: "outline" })}>Check the categories</Link>
+      </div>
+    </div>
+  );
+}
+
 /** The files that are being added, with what each still needs. */
 export function ImportList() {
   const status = useRefreshStatus().data;
@@ -216,6 +243,7 @@ export function ImportList() {
         </div>
       </div>
       {error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+      {imported.length > 0 && !busy && !ready.length && <Results items={imported} />}
       <ul className="space-y-3">
         {items.map((item) => (
           <ImportRow
@@ -229,12 +257,6 @@ export function ImportList() {
           />
         ))}
       </ul>
-      {imported.length > 0 && (
-        <p className="text-sm text-muted-foreground">
-          Next, you can <Link href="/review/categorization" className="underline underline-offset-4 hover:text-foreground">check the categories</Link> or
-          see <Link href="/review/unresolved" className="underline underline-offset-4 hover:text-foreground">what has none yet</Link>.
-        </p>
-      )}
     </section>
   );
 }

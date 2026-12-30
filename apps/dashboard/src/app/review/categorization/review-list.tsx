@@ -9,15 +9,11 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatDate } from "@/lib/date";
 import { ApiError, postJson, refetchAll, useAccountLabels } from "@/lib/api";
+import { categoryChoiceId } from "@/lib/schemas";
 import type { CategorizationReviewRow } from "@/server/data/types";
 
 function money(amount: number, currency: string) {
   return `${currency} ${Math.abs(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-/** One ID per transaction, so that a second decision replaces the first. */
-function overrideId(transactionId: string): string {
-  return `category-review:${transactionId}`;
 }
 
 function ReviewCard({ transaction: txn, categories, onSaved }: {
@@ -41,7 +37,7 @@ function ReviewCard({ transaction: txn, categories, onSaved }: {
     setError("");
     try {
       await postJson("/api/rules/category-overrides", {
-        id: overrideId(txn.transaction_id),
+        id: categoryChoiceId(txn.transaction_id),
         transaction_id: txn.transaction_id,
         category: nextCategory.trim(),
         ...(nextSubcategory.trim() ? { subcategory: nextSubcategory.trim() } : {}),
@@ -62,7 +58,6 @@ function ReviewCard({ transaction: txn, categories, onSaved }: {
         <div className="min-w-0 flex-1 basis-48">
           <p className="text-xs text-muted-foreground">{formatDate(txn.transaction_date)} · {accountLabel(`${txn.institution}/${txn.account_name}`)}</p>
           <h3 className="mt-1 break-words font-semibold">{txn.merchant_normalized || txn.description_normalized || txn.description_raw}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">{txn.institution}</p>
         </div>
         <p className="whitespace-nowrap font-mono text-base font-semibold tabular-nums">
           {txn.direction === "credit" ? "+" : "−"}{money(txn.amount, txn.currency)}
@@ -73,34 +68,27 @@ function ReviewCard({ transaction: txn, categories, onSaved }: {
         <Badge variant="secondary">{txn.category_normalized}</Badge>
         {txn.subcategory_normalized && <span className="text-sm text-muted-foreground">/ {txn.subcategory_normalized}</span>}
       </div>
-      <dl className="mt-3 grid gap-x-6 gap-y-2 text-xs text-muted-foreground sm:grid-cols-2">
-        <div className="min-w-0"><dt className="font-medium">Category source</dt><dd className="mt-0.5 break-words font-mono">{txn.category_rule_id || "Source not recorded"}</dd></div>
-        <div><dt className="font-medium">Stored rule-match score</dt><dd className="mt-0.5">{txn.category_confidence == null ? "Not recorded" : txn.category_confidence} · not a probability of error</dd></div>
-      </dl>
 
       <div className="mt-4 rounded-lg bg-muted/50 p-3">
-        <p className="text-xs font-medium text-foreground">Why it is worth reviewing</p>
+        <p className="text-xs font-medium text-foreground">Why it is listed</p>
         <ul className="mt-2 space-y-2 text-sm text-muted-foreground">
           {txn.reviewReasons.map((reason, index) => (
             <li key={`${reason.kind}-${index}`}>
-              <span className="font-medium text-foreground">{reason.label}</span>
-              {reason.kind === "mixed-retailer" && <span> — this retailer sells across categories; its merchant rule assigned this category.</span>}
-              {reason.kind === "unusual-amount" && (
-                <span> — {reason.ratio.toFixed(1)}× the {reason.baseline} median of {money(reason.median, reason.currency)} across {reason.sampleCount} other imported transactions in the same currency and direction.</span>
-              )}
+              {reason.kind === "mixed-retailer" && "This store sells many kinds of things, so the category may not fit."}
+              {reason.kind === "weak-mapping" && "LedgerLift guessed this category."}
+              {reason.kind === "unusual-amount" && `The amount is ${reason.ratio.toFixed(1)} times what is usual for this ${reason.baseline} (${money(reason.median, reason.currency)}).`}
             </li>
           ))}
         </ul>
       </div>
 
       <details className="mt-4 text-sm">
-        <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">Description and transaction details</summary>
+        <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">More details</summary>
         <dl className="mt-3 grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
           <div className="min-w-0 sm:col-span-2"><dt className="text-xs text-muted-foreground">Description</dt><dd className="mt-1 break-words">{txn.description_raw}</dd></div>
           <div><dt className="text-xs text-muted-foreground">Posted date</dt><dd>{formatDate(txn.posted_date)}</dd></div>
-          <div><dt className="text-xs text-muted-foreground">Type / direction</dt><dd>{txn.transaction_type} / {txn.direction}</dd></div>
+          <div><dt className="text-xs text-muted-foreground">Money</dt><dd>{txn.direction === "credit" ? "In" : "Out"}</dd></div>
           <div><dt className="text-xs text-muted-foreground">Reference</dt><dd>{txn.reference_number || "Not recorded"}</dd></div>
-          <div className="min-w-0"><dt className="text-xs text-muted-foreground">Transaction ID</dt><dd className="break-all font-mono text-xs">{txn.transaction_id}</dd></div>
         </dl>
       </details>
 
@@ -160,13 +148,13 @@ export default function CategorizationReviewList({ transactions, total, page, pa
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-        <p className="font-medium">{remaining} transaction{remaining === 1 ? "" : "s"} worth reviewing</p>
+        <p className="font-medium">{remaining.toLocaleString("en-US")} transaction{remaining === 1 ? "" : "s"} to double-check</p>
       </div>
-      <p role="status" className="min-h-5 text-xs text-muted-foreground">{saved ? "Category saved. You can continue reviewing; categories and totals update by themselves." : ""}</p>
+      <p role="status" className="min-h-5 text-xs text-muted-foreground">{saved ? "Category saved. Your totals update by themselves." : ""}</p>
       {visible.length === 0 ? (
         <div className="rounded-lg border border-dashed p-8 text-center">
-          <h2 className="font-medium">No transactions to review in this view</h2>
-          <p className="mt-2 text-sm text-muted-foreground">No remaining categorized transactions match these review signals and filters. This does not establish that every category is correct.</p>
+          <h2 className="font-medium">Nothing to double-check</h2>
+          <p className="mt-2 text-sm text-muted-foreground">LedgerLift is sure about the categories of all transactions shown by these filters.</p>
         </div>
       ) : visible.map((txn) => <ReviewCard key={txn.transaction_id} transaction={txn} categories={categories} onSaved={onSaved} />)}
       <nav aria-label="Review pagination" className="flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-sm">

@@ -29,7 +29,10 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { formatInstitution } from "@/lib/display-names";
+import { readable } from "@/lib/patterns";
 import type {
+  MerchantRuleEntry,
   CategoryRuleEntry,
   OverrideEntry,
   MerchantRuleWithSource,
@@ -47,26 +50,31 @@ export type RulesData = {
 
 function SourceBadge({ source }: { source: "base" | "user" }) {
   return source === "base" ? (
-    <Badge variant="secondary" className="text-xs font-normal">base</Badge>
+    <Badge variant="secondary" className="text-xs font-normal">Built in</Badge>
   ) : (
-    <Badge variant="default" className="text-xs font-normal">user</Badge>
+    <Badge variant="default" className="text-xs font-normal">Yours</Badge>
   );
 }
 
-function whenSummary(rule: CategoryRuleEntry): string {
-  const parts: string[] = [];
-  if (rule.when.merchant_normalized?.length) {
-    parts.push(`merchant in [${rule.when.merchant_normalized.slice(0, 2).join(", ")}${rule.when.merchant_normalized.length > 2 ? "…" : ""}]`);
-  }
-  if (rule.when.description_regex) {
-    parts.push(`regex: ${rule.when.description_regex.slice(0, 30)}${rule.when.description_regex.length > 30 ? "…" : ""}`);
-  }
-  if (rule.when.direction) parts.push(rule.when.direction);
-  if (rule.when.institution) parts.push(`inst: ${rule.when.institution}`);
-  return parts.join(", ") || "—";
+function whenSummary({ when }: CategoryRuleEntry): string {
+  const parts = [
+    when.merchant_normalized?.length && `Merchant is ${when.merchant_normalized.join(" or ")}`,
+    when.description_regex && `Description has ${readable(when.description_regex)}`,
+    when.direction && (when.direction === "debit" ? "Money out" : "Money in"),
+    when.transaction_type?.length && `Kind is ${when.transaction_type.join(" or ")}`,
+    when.institution && `Bank is ${formatInstitution(when.institution)}`,
+    when.account_name && `Account is ${when.account_name}`,
+  ].filter(Boolean);
+  return parts.join(", ") || "Always";
 }
 
-/** Saving changes your own rule in place. A base rule stays, and your version is added to it. */
+const PLACES = { regex: "", contains: "", prefix: "At the start: ", exact: "Exactly: " };
+
+function matchSummary({ type, pattern }: MerchantRuleEntry["match"]): string {
+  return PLACES[type] + (type === "regex" ? readable(pattern) : pattern);
+}
+
+/** Saving changes your own rule in place. A built-in rule stays, and your version is added to it. */
 function editable<T extends { rule_id?: number; source: "base" | "user" }>(rule: T): T {
   return rule.source === "base" ? { ...rule, rule_id: undefined } : rule;
 }
@@ -101,20 +109,17 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
         <Table>
           <TableHeader className="bg-muted/40">
             <TableRow>
-              <TableHead className="w-[60px] font-semibold">Pri</TableHead>
-              <TableHead className="w-[90px] font-semibold">Type</TableHead>
-              <TableHead className="font-semibold">Pattern</TableHead>
+              <TableHead className="font-semibold">Text in the description</TableHead>
               <TableHead className="font-semibold">Merchant</TableHead>
               <TableHead className="font-semibold">Category</TableHead>
-              <TableHead className="w-[80px] font-semibold">Source</TableHead>
-              <TableHead className="font-semibold">ID</TableHead>
-              <TableHead className="w-[100px]" />
+              <TableHead className="w-[80px] font-semibold">Made by</TableHead>
+              <TableHead className="w-[100px]"><span className="sr-only">Actions</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {rules.length === 0 && (
               <TableRow>
-                <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
+                <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
                   No merchant rules yet. Click &ldquo;New rule&rdquo; to add one.
                 </TableCell>
               </TableRow>
@@ -128,10 +133,8 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
                   !isLastInGroup && "border-b-0",
                 )}
               >
-                <TableCell className="py-2.5 font-mono text-xs">{rule.priority}</TableCell>
-                <TableCell className="py-2.5 text-xs">{rule.match.type}</TableCell>
-                <TableCell className="py-2.5 max-w-[180px] truncate font-mono text-xs">
-                  {rule.match.pattern}
+                <TableCell className="py-2.5 max-w-[240px] truncate text-sm" title={matchSummary(rule.match)}>
+                  {matchSummary(rule.match)}
                 </TableCell>
                 <TableCell className="py-2.5 font-medium text-sm">{rule.canonical_merchant}</TableCell>
                 <TableCell className="py-2.5 text-sm text-muted-foreground">
@@ -141,13 +144,6 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
                 <TableCell className="py-2.5">
                   <SourceBadge source={rule.source} />
                 </TableCell>
-                <TableCell className="py-2.5 max-w-[60px] truncate font-mono text-xs text-muted-foreground">
-                  {isContinuation ? (
-                    <span className="opacity-30">↳</span>
-                  ) : (
-                    rule.id
-                  )}
-                </TableCell>
                 <TableCell className="py-2.5">
                   <div className="flex items-center gap-1">
                     <CreateRuleDialog
@@ -155,7 +151,7 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
                       trigger={
                         <Button size="sm" variant="ghost" className="h-7 w-7 p-0">
                           <Pencil className="h-3.5 w-3.5" />
-                          <span className="sr-only">Edit</span>
+                          <span className="sr-only">Edit {rule.canonical_merchant}</span>
                         </Button>
                       }
                     />
@@ -173,7 +169,7 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
                               </span>
                             )}
                           />
-                          <TooltipContent>Override base rule instead</TooltipContent>
+                          <TooltipContent>Built-in rules can&apos;t be deleted. Edit it to use your own version.</TooltipContent>
                         </Tooltip>
                       </TooltipProvider>
                     ) : (
@@ -182,7 +178,7 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
                         impactEndpoint="/api/rules/merchants/impact"
                         params={{ rule_id: String(rule.rule_id) }}
                         impactParams={{ rule_label: rule.id }}
-                        title={`Delete merchant rule "${rule.id}"?`}
+                        title={`Delete the rule for ${rule.canonical_merchant}?`}
                         trigger={
                           <Button
                             size="sm"
@@ -222,19 +218,16 @@ function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
         <Table>
           <TableHeader className="bg-muted/40">
             <TableRow>
-              <TableHead className="w-[60px] font-semibold">Pri</TableHead>
-              <TableHead className="font-semibold">When</TableHead>
+              <TableHead className="font-semibold">If</TableHead>
               <TableHead className="font-semibold">Category</TableHead>
-              <TableHead className="w-[110px] font-semibold">Confidence</TableHead>
-              <TableHead className="w-[80px] font-semibold">Source</TableHead>
-              <TableHead className="font-semibold">ID</TableHead>
-              <TableHead className="w-[100px]" />
+              <TableHead className="w-[80px] font-semibold">Made by</TableHead>
+              <TableHead className="w-[100px]"><span className="sr-only">Actions</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {rules.length === 0 && (
               <TableRow>
-                <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
+                <TableCell colSpan={4} className="h-24 text-center text-muted-foreground">
                   No category rules yet. Click &ldquo;New rule&rdquo; to add one.
                 </TableCell>
               </TableRow>
@@ -248,26 +241,15 @@ function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
                   !isLastInGroup && "border-b-0",
                 )}
               >
-                <TableCell className="py-2.5 font-mono text-xs">{rule.priority}</TableCell>
-                <TableCell className="py-2.5 max-w-[240px] truncate text-xs text-muted-foreground">
+                <TableCell className="py-2.5 max-w-[320px] truncate text-sm" title={whenSummary(rule)}>
                   {whenSummary(rule)}
                 </TableCell>
                 <TableCell className="py-2.5 font-medium text-sm">
                   {rule.assign.category}
                   {rule.assign.subcategory ? ` / ${rule.assign.subcategory}` : ""}
                 </TableCell>
-                <TableCell className="py-2.5 text-xs text-muted-foreground">
-                  {rule.assign.confidence ?? "—"}
-                </TableCell>
                 <TableCell className="py-2.5">
                   <SourceBadge source={rule.source} />
-                </TableCell>
-                <TableCell className="py-2.5 max-w-[60px] truncate font-mono text-xs text-muted-foreground">
-                  {isContinuation ? (
-                    <span className="opacity-30">↳</span>
-                  ) : (
-                    rule.id
-                  )}
                 </TableCell>
                 <TableCell className="py-2.5">
                   <div className="flex items-center gap-1">
@@ -276,7 +258,7 @@ function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
                       trigger={
                         <Button size="sm" variant="ghost" className="h-7 w-7 p-0">
                           <Pencil className="h-3.5 w-3.5" />
-                          <span className="sr-only">Edit</span>
+                          <span className="sr-only">Edit rule for {rule.assign.category}</span>
                         </Button>
                       }
                     />
@@ -294,7 +276,7 @@ function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
                               </span>
                             )}
                           />
-                          <TooltipContent>Override base rule instead</TooltipContent>
+                          <TooltipContent>Built-in rules can&apos;t be deleted. Edit it to use your own version.</TooltipContent>
                         </Tooltip>
                       </TooltipProvider>
                     ) : (
@@ -303,7 +285,7 @@ function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
                         impactEndpoint="/api/rules/categories/impact"
                         params={{ rule_id: String(rule.rule_id) }}
                         impactParams={{ rule_label: rule.id }}
-                        title={`Delete category rule "${rule.id}"?`}
+                        title={`Delete this rule for ${rule.assign.category}?`}
                         trigger={
                           <Button
                             size="sm"
@@ -352,21 +334,21 @@ function OverridesTab({
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <Select value={subKind} onValueChange={(v) => setSubKind(v as OverridesKind)}>
-            <SelectTrigger className="w-44">
+          <Select value={subKind} onValueChange={(v) => setSubKind(v as OverridesKind)} items={{ merchant: "Merchant corrections", category: "Category corrections" }}>
+            <SelectTrigger aria-label="Kind of correction" className="w-48">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="merchant">Merchant overrides</SelectItem>
-              <SelectItem value="category">Category overrides</SelectItem>
+              <SelectItem value="merchant">Merchant corrections</SelectItem>
+              <SelectItem value="category">Category corrections</SelectItem>
             </SelectContent>
           </Select>
-          <p className="text-sm text-muted-foreground">{overrides.length} entries</p>
+          <p className="text-sm text-muted-foreground">{overrides.length}</p>
         </div>
         <CreateRuleDialog
           mode={{ kind: dialogKind }}
           trigger={
-            <Button><Plus className="h-4 w-4 mr-1" />New override</Button>
+            <Button><Plus className="h-4 w-4 mr-1" />New correction</Button>
           }
         />
       </div>
@@ -374,29 +356,25 @@ function OverridesTab({
         <Table>
           <TableHeader className="bg-muted/40">
             <TableRow>
-              <TableHead className="font-semibold">ID</TableHead>
-              <TableHead className="font-semibold">Pattern / Txn ID</TableHead>
+              <TableHead className="font-semibold">For</TableHead>
               <TableHead className="font-semibold">Merchant</TableHead>
               <TableHead className="font-semibold">Category</TableHead>
               <TableHead className="font-semibold">Subcategory</TableHead>
-              <TableHead className="w-[100px]" />
+              <TableHead className="w-[100px]"><span className="sr-only">Actions</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {overrides.length === 0 && (
               <TableRow>
-                <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
-                  No overrides yet. Click &ldquo;New override&rdquo; to add one.
+                <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
+                  No corrections yet. Click &ldquo;New correction&rdquo; to add one.
                 </TableCell>
               </TableRow>
             )}
             {overrides.map((ov) => (
               <TableRow key={ov.id} className="hover:bg-muted/30">
-                <TableCell className="py-2.5 max-w-[60px] truncate font-mono text-xs text-muted-foreground">
-                  {ov.id}
-                </TableCell>
-                <TableCell className="py-2.5 max-w-[200px] truncate font-mono text-xs">
-                  {ov.pattern ?? ov.transaction_id ?? "—"}
+                <TableCell className="py-2.5 max-w-[280px] truncate text-sm" title={ov.pattern && readable(ov.pattern)}>
+                  {ov.transaction_id ? "One transaction" : ov.pattern ? `Description has ${readable(ov.pattern)}` : "—"}
                 </TableCell>
                 <TableCell className="py-2.5 text-sm">{ov.merchant ?? "—"}</TableCell>
                 <TableCell className="py-2.5 text-sm">{ov.category ?? "—"}</TableCell>
@@ -408,7 +386,7 @@ function OverridesTab({
                       trigger={
                         <Button size="sm" variant="ghost" className="h-7 w-7 p-0">
                           <Pencil className="h-3.5 w-3.5" />
-                          <span className="sr-only">Edit</span>
+                          <span className="sr-only">Edit {ov.merchant ?? ov.category ?? "correction"}</span>
                         </Button>
                       }
                     />
@@ -416,7 +394,7 @@ function OverridesTab({
                       endpoint={endpoint}
                       impactEndpoint={impactEndpoint}
                       params={{ id: ov.id }}
-                      title={`Delete override "${ov.id}"?`}
+                      title="Delete this correction?"
                       trigger={
                         <Button
                           size="sm"
@@ -443,11 +421,11 @@ function CounterpartiesTab({ counterparties }: { counterparties: string[] }) {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">{counterparties.length} counterparties</p>
+        <p className="text-sm text-muted-foreground">{counterparties.length === 1 ? "1 account" : `${counterparties.length} accounts`}</p>
         <CreateRuleDialog
           mode={{ kind: "counterparty" }}
           trigger={
-            <Button><Plus className="h-4 w-4 mr-1" />New counterparty</Button>
+            <Button><Plus className="h-4 w-4 mr-1" />Add account</Button>
           }
         />
       </div>
@@ -456,25 +434,25 @@ function CounterpartiesTab({ counterparties }: { counterparties: string[] }) {
           <TableHeader className="bg-muted/40">
             <TableRow>
               <TableHead className="font-semibold">Name</TableHead>
-              <TableHead className="w-[120px]" />
+              <TableHead className="w-[120px]"><span className="sr-only">Actions</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {counterparties.length === 0 && (
               <TableRow>
                 <TableCell colSpan={2} className="h-24 text-center text-muted-foreground">
-                  No internal counterparties yet. Click &ldquo;New counterparty&rdquo; to add one.
+                  None yet. Add accounts of yours whose statements you don&apos;t import, so that payments to them count as transfers.
                 </TableCell>
               </TableRow>
             )}
             {counterparties.map((name) => (
               <TableRow key={name} className="hover:bg-muted/30">
-                <TableCell className="py-2.5 font-mono text-sm">{name}</TableCell>
+                <TableCell className="py-2.5 text-sm">{name}</TableCell>
                 <TableCell className="py-2.5">
                   <ConfirmDeleteDialog
                     endpoint="/api/rules/counterparties"
                     params={{ name }}
-                    title={`Delete counterparty "${name}"?`}
+                    title={`Delete “${name}”?`}
                     trigger={
                       <Button
                         size="sm"
@@ -510,8 +488,8 @@ export default function RulesEditor({
           <TabsList className="min-w-max">
             <TabsTrigger value="merchants">Merchants</TabsTrigger>
             <TabsTrigger value="categories">Categories</TabsTrigger>
-            <TabsTrigger value="overrides">Overrides</TabsTrigger>
-            <TabsTrigger value="counterparties">Counterparties</TabsTrigger>
+            <TabsTrigger value="overrides">Corrections</TabsTrigger>
+            <TabsTrigger value="counterparties">Accounts elsewhere</TabsTrigger>
           </TabsList>
         </div>
 

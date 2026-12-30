@@ -164,12 +164,12 @@ def discard(paths: Paths) -> None:
 def _read_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     names = zf.namelist()
     if MANIFEST_NAME not in names or DB_NAME not in names:
-        raise BackupError("This zip is not a LedgerLift backup")
+        raise BackupError("This zip is not a LedgerLift backup.")
     try:
         manifest = json.loads(zf.read(MANIFEST_NAME))
         backup_format, counts = manifest["format"], manifest["counts"]
     except (ValueError, KeyError, TypeError) as exc:
-        raise BackupError("The backup's manifest is damaged") from exc
+        raise BackupError("The backup is damaged, so it can't be restored. Nothing was changed.") from exc
     if backup_format != BACKUP_FORMAT or not isinstance(counts, dict):
         raise BackupError("This backup was made by a newer LedgerLift. Update and try again.")
     for name in names:
@@ -189,11 +189,13 @@ def prepare_restore(paths: Paths, archive: Path) -> dict[str, int]:
                 manifest = _read_manifest(zf)
                 zf.extractall(folder)  # verifies each file's checksum
         except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
-            raise BackupError(f"The backup is damaged: {exc}") from exc
+            if not zipfile.is_zipfile(archive):
+                raise BackupError("This file isn't a LedgerLift backup. Those are zip files.") from exc
+            raise BackupError("The backup is damaged, so it can't be restored. Nothing was changed.") from exc
         (folder / MANIFEST_NAME).unlink()
         counts = _finish_staging(folder)
         if counts != manifest["counts"]:
-            raise BackupError("The backup's contents don't match its manifest")
+            raise BackupError("The backup is incomplete or was changed, so it can't be restored. Nothing was changed.")
         return counts
 
 

@@ -126,7 +126,7 @@ export default function CategoryChart({ data }: CategoryChartProps) {
 
   return (
     <div>
-      <h3 className="text-sm font-semibold mb-2">Spending by Category</h3>
+      <h2 className="text-sm font-semibold mb-2">Spending by Category</h2>
       <ReactEChartsCore
         echarts={echarts}
         option={option}
