@@ -62,7 +62,7 @@ A bank needs a parser, which reads the text of one kind of statement, and a desc
 2. Create a module in `src/ledgerlift/parsers/` with a subclass of `BaseParser` (`base.py`). It has a `name`, a `version`, and `parse(path, file_hash)`, which returns a `ParsedStatement`. Fill in the period and the beginning and ending balances whenever the statement has them, because LedgerLift uses them to find missed transactions. Raise `ParseError` for a file it can't read. Never guess.
 3. Add a `StatementType` to `STATEMENT_TYPES` in `parsers/__init__.py`. It names the parser and says how to recognize the bank's files: a pattern for their names, and patterns that all appear in their text. No other bank's statements may match them.
 4. Add the institution to `SUPPORTED_SOURCES` in `src/ledgerlift/config.py`.
-5. Add the names to show for it in `apps/dashboard/src/lib/display-names.ts`.
+5. Add the names to show for it in `apps/dashboard/src/lib/display-names.ts` and `src/ledgerlift/accounts.py`.
 6. Add a function to `tests/statement_files.py` that writes a made-up statement with the same layout, and use it in tests of the parser. Cover money in and out, several pages, and a period that crosses a new year.
 7. Add that statement and its transactions to `every_format` in `scripts/check_install.py`, and the bank to the table in the README.
 

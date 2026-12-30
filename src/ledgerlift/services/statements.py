@@ -22,6 +22,7 @@ from ledgerlift.pipeline import discover_source_files, save_file
 from ledgerlift.reconciliation import reconcile_statement
 from ledgerlift.services import AlreadyCovered, NotPossible
 from ledgerlift.services.people import owner_of_new
+from ledgerlift.services.queries import Scope
 from ledgerlift.services.reconciliation import load_statement
 from ledgerlift.store import list_source_files
 
@@ -51,8 +52,8 @@ def balance_check(parsed: ParsedStatement) -> dict[str, Any]:
     return {"matches": None, "reason": reason}
 
 
-def list_statements(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """Describe every known file. `balance_check` is null for one that was never read."""
+def list_statements(conn: sqlite3.Connection, scope: Scope) -> list[dict[str, Any]]:
+    """Describe the known files of a scope. `balance_check` is null for one that was never read."""
     rows = conn.execute(
         """
         SELECT f.file_hash, f.relative_path, f.account_id, f.parse_status,
@@ -79,6 +80,7 @@ def list_statements(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             ),
         }
         for row in rows
+        if scope is None or row["account_id"] in scope
     ]
 
 

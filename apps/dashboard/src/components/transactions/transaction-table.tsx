@@ -1,11 +1,13 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import type { Transaction } from "@/server/data/types";
 import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/currency";
 import { formatDate } from "@/lib/date";
+import { ownerName, usePeople } from "@/lib/people";
+import { isInView, useView } from "@/lib/view";
+import { Initials } from "@/components/people/initials";
 import CategoryBadge from "@/components/ui/category-badge";
 import Pagination from "@/components/ui/pagination";
 import {
@@ -16,6 +18,7 @@ import {
   TableRow,
   TableCell,
 } from "@/components/ui/table";
+import ViewLink from "@/components/view-link";
 import { ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 
 type Column = {
@@ -58,7 +61,22 @@ export default function TransactionTable({
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
+  const people = usePeople();
+  const view = useView();
+  const showOwners = people.length > 1 && view.person === null;
+
   const sortable = sortBy != null;
+
+  /** The category, or for a transfer with someone else in the household who that is. */
+  function category({ other_account: other, category_normalized, direction }: Transaction) {
+    if (!other || isInView(other.ownerId, view)) return <CategoryBadge category={category_normalized} />;
+    return (
+      <span className="block whitespace-normal break-words">
+        {direction === "debit" ? "To" : "From"} {ownerName(people, other.ownerId)}
+        <span className="block text-xs text-muted-foreground">{other.name}</span>
+      </span>
+    );
+  }
 
   function buildHref(overrides: Record<string, string | number>) {
     const params = new URLSearchParams(searchParams.toString());
@@ -95,7 +113,7 @@ export default function TransactionTable({
             {columns.map((col) => (
               <TableHead key={col.key} className={cn(col.width, col.align === "right" && "text-right", col.wide && "hidden sm:table-cell")}>
                 {sortable && col.sortable ? (
-                  <Link
+                  <ViewLink
                     href={sortHref(col.key)}
                     className={cn(
                       "inline-flex items-center gap-1 hover:text-foreground transition-colors",
@@ -104,7 +122,7 @@ export default function TransactionTable({
                   >
                     {col.label}
                     <SortIcon column={col.key} />
-                  </Link>
+                  </ViewLink>
                 ) : (
                   col.label
                 )}
@@ -124,7 +142,10 @@ export default function TransactionTable({
               <TableCell className="font-medium">
                 <p className="line-clamp-2 whitespace-normal break-words">{txn.description_normalized || txn.description_raw}</p>
                 <div className="mt-1 space-y-1.5 sm:hidden">
-                  <CategoryBadge category={txn.category_normalized} />
+                  <div className="flex items-center gap-1.5">
+                    {showOwners && <Initials people={people} owner={txn.account.ownerId} />}
+                    {category(txn)}
+                  </div>
                   {actions?.(txn)}
                 </div>
               </TableCell>
@@ -132,7 +153,7 @@ export default function TransactionTable({
                 {txn.merchant_normalized ?? "-"}
               </TableCell>
               <TableCell className="hidden sm:table-cell">
-                <CategoryBadge category={txn.category_normalized} />
+                {category(txn)}
               </TableCell>
               <TableCell
                 className={cn(
@@ -146,6 +167,7 @@ export default function TransactionTable({
                 {formatCurrency(Math.abs(txn.amount))}
               </TableCell>
               <TableCell className="hidden whitespace-normal break-words text-muted-foreground sm:table-cell">
+                {showOwners && <><Initials people={people} owner={txn.account.ownerId} />{" "}</>}
                 {txn.account.name}
               </TableCell>
               {actions && (

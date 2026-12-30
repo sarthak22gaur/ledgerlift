@@ -1,8 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BarChart3 } from "lucide-react";
+import ViewLink from "@/components/view-link";
 import { useReviewCounts } from "@/lib/api";
 import { locate, SECTIONS } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
@@ -25,7 +25,7 @@ export default function Sidebar({ className, onNavigate }: { className?: string;
           // Only what the user has to settle. The other pages of Review are double-checks.
           const count = section.label === "Review" ? counts?.unresolved ?? 0 : 0;
           return (
-            <Link
+            <ViewLink
               key={section.href}
               href={section.href}
               onClick={onNavigate}
@@ -42,7 +42,7 @@ export default function Sidebar({ className, onNavigate }: { className?: string;
                   {count.toLocaleString("en-US")}<span className="sr-only"> without a category</span>
                 </span>
               )}
-            </Link>
+            </ViewLink>
           );
         })}
       </nav>

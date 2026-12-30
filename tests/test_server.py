@@ -62,23 +62,23 @@ def test_reads_apply_the_url_parameters(client: TestClient, paths) -> None:
         filters = {"institutions": ["chase"], "direction": "debit"}
         query = "institutions=chase&direction=debit"
         assert get(f"/api/transactions?{query}&page=2&sortBy=amount&sortDir=asc") == reads.transactions(
-            conn, filters, 2, 50, "amount", "asc"
+            conn, None, filters, 2, 50, "amount", "asc"
         )
         assert get(f"/api/merchants?{query}&sortBy=count") == reads.all_merchants(
-            conn, filters, 1, 50, "count", "desc"
+            conn, None, filters, 1, 50, "count", "desc"
         )
         assert get("/api/monthly?month=2025-02&startDate=2020-01-01&direction=bad&institutions=chase") == (
-            reads.monthly_overview(conn, "2025-02", {"institutions": ["chase"]})
+            reads.monthly_overview(conn, None, "2025-02", {"institutions": ["chase"]})
         )
         overview = get(f"/api/overview?{query}")
-        assert overview["metrics"] == reads.overview_metrics(conn, filters)
+        assert overview["metrics"] == reads.overview_metrics(conn, None, filters)
         assert len(overview["recentResult"]["data"]) == 10
-        assert get("/api/categories") == reads.category_breakdown(conn, {})
-        assert get("/api/accounts") == reads.account_summary(conn, {})
+        assert get("/api/categories") == reads.category_breakdown(conn, None, {})
+        assert get("/api/accounts") == reads.account_summary(conn, None, {})
         assert get("/api/review/unresolved")["total"] == 3
-        assert get("/api/review/transfers")["pairs"] == reads.transfer_pairs(conn, {})
-        assert get("/api/review/categorization?page=99") == reads.categorization_review(conn, {}, 99)
-        assert get("/api/filter-options") == reads.filter_options(conn)
+        assert get("/api/review/transfers")["pairs"] == reads.transfer_pairs(conn, None, {})
+        assert get("/api/review/categorization?page=99") == reads.categorization_review(conn, None, {}, 99)
+        assert get("/api/filter-options") == reads.filter_options(conn, None)
 
     year = get("/api/calendar?metric=net&year=2025&day=2025-01-15")
     assert year["yearHeatmap"] and year["monthSeries"] and year["dayHeatmap"] is None

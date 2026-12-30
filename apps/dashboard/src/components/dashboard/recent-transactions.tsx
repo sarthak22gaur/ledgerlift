@@ -1,4 +1,3 @@
-import Link from "next/link";
 import type { Transaction } from "@/server/data/types";
 import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/currency";
@@ -19,6 +18,7 @@ import {
   TableCell,
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
+import ViewLink from "@/components/view-link";
 import { ArrowRight } from "lucide-react";
 
 type RecentTransactionsProps = {
@@ -31,12 +31,12 @@ export default function RecentTransactions({ transactions }: RecentTransactionsP
       <CardHeader>
         <CardTitle>Recent Transactions</CardTitle>
         <CardAction>
-          <Link href="/transactions">
+          <ViewLink href="/transactions">
             <Button variant="ghost" size="sm" className="gap-1 text-xs">
               View all
               <ArrowRight className="size-3" />
             </Button>
-          </Link>
+          </ViewLink>
         </CardAction>
       </CardHeader>
       <CardContent>

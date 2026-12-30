@@ -9,7 +9,7 @@ import { ConfirmDeleteDialog } from "@/components/rules/confirm-delete-dialog";
 import { CreateRuleDialog } from "@/components/rules/create-rule-dialog";
 import { escapeText, fromWholeWords, plainText, readable, wholeWords } from "@/lib/patterns";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/" }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/", useRouter: () => ({ push: vi.fn() }), useSearchParams: () => new URLSearchParams() }));
 
 type Status = { refreshing: boolean; refreshes: number; error: string | null };
 
@@ -37,7 +37,7 @@ beforeEach(() => {
     requests.push(path);
     if (init?.method) return change(path, init);
     if (path === "/api/status") return Response.json(status);
-    if (path === "/api/filter-options") return Response.json({ institutions, categories: [], accounts: [], merchants: [] });
+    if (path === "/api/filter-options") return Response.json({ institutions, categories: [], accounts: [], merchants: [], isEmpty: !institutions.length });
     return data();
   });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
+import { useApi, type FilterOptions } from "@/lib/api";
 import DataPage from "@/components/layout/data-page";
 import type { CategorizationReviewRow, PaginatedResult } from "@/server/data/types";
 import FilterBar from "@/components/filters/filter-bar";
@@ -8,6 +9,8 @@ import CategorizationReviewList from "./review-list";
 
 export default function CategorizationPage() {
   const searchParams = useSearchParams();
+  // Any category of the household can be chosen, not only those of the person shown.
+  const categories = useApi<FilterOptions>("/api/filter-options").data?.categories;
 
   return (
     <DataPage<PaginatedResult<CategorizationReviewRow>> title="Review" path={`/api/review/categorization?${searchParams}`}>
@@ -26,7 +29,7 @@ export default function CategorizationPage() {
             total={result.total}
             page={result.page}
             pageSize={result.pageSize}
-            categories={options.categories}
+            categories={categories ?? options.categories}
           />
         </div>
       )}

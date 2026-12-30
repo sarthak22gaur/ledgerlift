@@ -74,7 +74,7 @@ function Restore({ blocked }: { blocked: string | null }) {
 export default function BackupPage() {
   const sample = useIsSample();
   return (
-    <DataPage<AppInfo> title="Settings" path="/api/info" worksWithoutTransactions>
+    <DataPage<AppInfo> title="Settings" path="/api/info" worksWithoutTransactions household>
       {(info) => (
         <div className="mx-auto max-w-3xl space-y-6">
           {sample ? (

@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { getActiveFilterCount, parseFilters } from "@/lib/filters";
+import { parseView, viewHref } from "@/lib/view";
 import type { NamedAccount } from "@/server/data/types";
 
 type FilterInputProps = Omit<React.ComponentProps<typeof Input>, "value" | "defaultValue"> & {
@@ -43,12 +44,15 @@ type FilterBarProps = {
   institutions?: string[];
   accounts?: NamedAccount[];
   categories?: string[];
+  /** Offer to list only transfers with others of the household. */
+  householdTransfers?: boolean;
 };
 
 export default function FilterBar({
   institutions = [],
   accounts = [],
   categories = [],
+  householdTransfers = false,
 }: FilterBarProps) {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -80,9 +84,9 @@ export default function FilterBar({
     // Text that was typed but not applied yet isn't in the URL.
     bar.current!.querySelectorAll("input").forEach((input) => { input.value = ""; });
     startTransition(() => {
-      router.push(pathname);
+      router.push(viewHref(pathname, parseView(searchParams)));
     });
-  }, [router, pathname, startTransition]);
+  }, [router, pathname, searchParams, startTransition]);
 
   const startDate = filters.startDate
     ? parse(filters.startDate, "yyyy-MM-dd", new Date())
@@ -190,6 +194,15 @@ export default function FilterBar({
           />
         </div>
       </div>
+
+      {householdTransfers && (
+        <Button
+          variant={filters.householdTransfersOnly ? "secondary" : "outline"} aria-pressed={!!filters.householdTransfersOnly} className="h-9 font-normal"
+          onClick={() => updateParam("householdTransfersOnly", filters.householdTransfersOnly ? null : "true")}
+        >
+          Household transfers
+        </Button>
+      )}
 
       {activeCount > 0 && (
         <Button variant="ghost" size="sm" onClick={clearAll} className="h-9 gap-1 text-xs text-muted-foreground shrink-0">

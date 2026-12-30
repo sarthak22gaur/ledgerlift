@@ -3,8 +3,10 @@
 import { useSearchParams } from "next/navigation";
 import { NeedsAttention, WhatsMissing } from "@/components/home/to-do";
 import Welcome from "@/components/home/welcome";
-import DataPage from "@/components/layout/data-page";
+import DataPage, { NothingYet } from "@/components/layout/data-page";
+import HouseholdLine from "@/components/dashboard/household-line";
 import KpiGrid from "@/components/dashboard/kpi-grid";
+import SpendingByPerson from "@/components/dashboard/spending-by-person";
 import CashflowChart from "@/components/charts/cashflow-chart";
 import CategoryChart from "@/components/charts/category-chart";
 import RecentTransactions from "@/components/dashboard/recent-transactions";
@@ -14,6 +16,7 @@ import { AddFiles } from "@/components/statements/add-files";
 import { ImportList } from "@/components/statements/import-list";
 import { Card, CardContent } from "@/components/ui/card";
 import { useIsSample } from "@/lib/api";
+import { parseFilters } from "@/lib/filters";
 import type { Overview } from "@/server/data/types";
 
 export default function HomePage() {
@@ -22,7 +25,7 @@ export default function HomePage() {
 
   return (
     <DataPage<Overview> title="Home" path={`/api/overview?${searchParams}`} worksWithoutTransactions>
-      {(data, options) => options.institutions.length === 0 ? <Welcome /> : (
+      {(data, options) => options.isEmpty ? <Welcome /> : options.institutions.length === 0 ? <NothingYet /> : (
         <div className="space-y-6">
           {!sample && <><AddFiles compact /><ImportList /></>}
           <div className="grid gap-6 lg:grid-cols-2">
@@ -31,6 +34,8 @@ export default function HomePage() {
           </div>
           <DateRangeSlider minDate={data.dateRange.minDate} maxDate={data.dateRange.maxDate} />
           <KpiGrid metrics={data.metrics} />
+          <HouseholdLine metrics={data.metrics} filters={parseFilters(searchParams)} />
+          <SpendingByPerson spending={data.byPerson} />
 
           <div className="grid gap-6 lg:grid-cols-2">
             <CashflowChart data={data.cashflow} />

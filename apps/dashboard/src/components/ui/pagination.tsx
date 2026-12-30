@@ -1,6 +1,6 @@
-import Link from "next/link";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
+import ViewLink from "@/components/view-link";
 
 type PaginationProps = { page: number; pageSize: number; total: number; href: (page: number) => string };
 
@@ -8,7 +8,7 @@ export default function Pagination({ page, pageSize, total, href }: PaginationPr
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const step = (target: number, content: React.ReactNode) => (
     target >= 1 && target <= pages
-      ? <Link href={href(target)} className={buttonVariants({ variant: "outline", size: "sm" })}>{content}</Link>
+      ? <ViewLink href={href(target)} className={buttonVariants({ variant: "outline", size: "sm" })}>{content}</ViewLink>
       : <Button variant="outline" size="sm" disabled>{content}</Button>
   );
   return (

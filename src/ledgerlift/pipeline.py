@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ledgerlift.accounts import (
     Account,
@@ -37,6 +38,9 @@ from ledgerlift.parsers.base import ParseError
 from ledgerlift.paths import Paths
 from ledgerlift.validation import check_parsed_statement
 from ledgerlift import store as _store
+
+if TYPE_CHECKING:
+    from ledgerlift.enrich.transfers import Household
 
 logger = logging.getLogger(__name__)
 
@@ -531,13 +535,31 @@ def enrich_all(
     return counts
 
 
+def transfer_household(conn: sqlite3.Connection) -> Household:
+    """What transfers between people are matched by. With one person, only their own answers count."""
+    from ledgerlift.enrich.transfers import Household
+
+    answers = {
+        (first, second): bool(is_transfer)
+        for first, second, is_transfer in conn.execute("SELECT first_id, second_id, is_transfer FROM transfer_answers")
+    }
+    if only_person(conn) is not None:
+        return Household(answers=answers)
+    names: dict[int, tuple[str, ...]] = {}
+    for person_id, name in conn.execute("SELECT person_id, name FROM person_statement_names ORDER BY rowid"):
+        names[person_id] = (*names.get(person_id, ()), name)
+    return Household(
+        {account_id: account.owner_id for account_id, account in accounts_by_id(conn).items()}, names, answers
+    )
+
+
 def run_transfer_matching(conn: sqlite3.Connection) -> dict[str, int]:
     """Match transfer pairs across all transactions and write results back to DB."""
     from ledgerlift.enrich.transfers import match_transfer_pairs
 
     unpaired = {"transfer_pair_id": None, "transfer_match_confidence": None}
     all_txns = [_row_to_txn(row).model_copy(update=unpaired) for row in _store.list_transactions(conn)]
-    matched = match_transfer_pairs(all_txns)
+    matched = match_transfer_pairs(all_txns, household=transfer_household(conn))
 
     pair_updates: dict[str, tuple[str, float]] = {}
     for txn in matched:
@@ -565,18 +587,27 @@ def refresh_people(conn: sqlite3.Connection, paths: Paths) -> None:
     _store._auto_export_vault(conn, paths)
 
 
-def export_content(conn: sqlite3.Connection, kind: str, net: bool = False) -> bytes:
-    """The transactions as one "csv" or "json" file, with the same content as `export` writes."""
+def export_content(
+    conn: sqlite3.Connection, scope: tuple[int, ...] | None, kind: str, net: bool = False
+) -> bytes:
+    """The transactions of some accounts, or of all with None, as one "csv" or "json" file.
+
+    For all accounts it has the same content as `export` writes.
+    """
     from ledgerlift.enrich.transfers import filter_net_transactions
 
     known, people = accounts_by_id(conn), list_people(conn)
     txns = deduplicate_transactions([_row_to_txn(row) for row in _store.list_transactions(conn)])
     txns = sort_transactions(txns, known)
-    if net:
+    household_pairs: set[str] = set()
+    if scope is not None:
+        household_pairs = {txn.transfer_pair_id for txn in txns if txn.account_id not in scope} - {None}
+        txns = [txn for txn in txns if txn.account_id in scope]
+    if net:  # leaves the household's transfers in, because only one side is here
         txns = filter_net_transactions(txns)
     write = export_json if kind == "json" else export_csv
     with tempfile.TemporaryDirectory(prefix="ledgerlift-") as folder:
-        return write(txns, Path(folder) / f"transactions.{kind}", known, people).read_bytes()
+        return write(txns, Path(folder) / f"transactions.{kind}", known, people, household_pairs).read_bytes()
 
 
 def export(

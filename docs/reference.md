@@ -109,7 +109,14 @@ ledgerlift export
 
 # Export with transfer-eliminated net files
 ledgerlift export --net
+
+# Only one person's accounts, with or without the shared ones, or only the shared ones
+ledgerlift export --person Sam
+ledgerlift export --person Sam --shared
+ledgerlift export --shared
 ```
+
+`--person` and `--shared` write files of their own, such as `canonical_transactions-sam.csv`. The usual files always have everyone. `--net` leaves out transfers only if both sides are among the accounts exported.
 
 ### unresolved — Find transactions needing rules
 
@@ -120,6 +127,8 @@ ledgerlift unresolved merchants
 # Show top unresolved categories
 ledgerlift unresolved categories --limit 50
 ```
+
+`unresolved`, `coverage` and `transfers` take `--person` and `--shared` in the same way.
 
 ### rules export-yaml — Back up rules to YAML
 
@@ -270,6 +279,14 @@ After parsing, the `enrich` step applies rules-based merchant normalization and 
 5. **Heuristic fallback** — cleaned description used as merchant candidate with low confidence
 6. **Transfer detection** — cross-account transfer matching with `match_transfer_pairs()`
 
+### Transfers between people
+
+Two transactions are matched if they are in different accounts, have opposite amounts and are at most five days apart. Both must look like a transfer or card payment, or name the person who owns the other account, as listed in `statement_names`. Between accounts of different owners, a pair counts as if it were a day further apart, so transfers between one's own accounts go first.
+
+Payments that could belong together but don't meet this are listed under Review → Transfers. A yes or no there is kept in the ledger and goes before everything else. Until then, both count as income and spending.
+
+A transfer between two people is neither income nor spending. For everyone, the two sides cancel out. For one person, it is listed on its own as received or sent within the household.
+
 ### Rule storage
 
 Rules and accounts live in the SQLite database (`data/state/ledgerlift.sqlite`), not in YAML files. The packaged `src/ledgerlift/resources/*.base.yaml` files are **seed data only** — they are read once at database initialization time and inserted into the rule tables with `source='base'`. Re-seeding is idempotent (INSERT OR IGNORE), so user edits survive re-runs.
@@ -338,6 +355,7 @@ Each canonical transaction contains:
 | `account` | Bank and short name of the account, such as `chase/checking`, or `chase/credit-1234` for a second card |
 | `account_label` | Name of the account as the app shows it |
 | `person` | Who owns the account |
+| `household_transfer` | `sent` or `received` for a transfer to or from an account of the household that isn't in the export. Otherwise empty |
 
 ## Additive / Idempotent Behavior
 

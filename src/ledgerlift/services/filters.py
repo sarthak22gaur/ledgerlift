@@ -23,12 +23,13 @@ class FilterParams(TypedDict, total=False):
     search: str
     uncategorizedOnly: bool
     transferCandidatesOnly: bool
+    householdTransfersOnly: bool  # between the accounts of a view and the others
 
 
 _TEXT = ("startDate", "endDate", "search")
 _LISTS = ("institutions", "accounts", "categories", "merchants")
 _AMOUNTS = ("minAmount", "maxAmount")
-_FLAGS = ("uncategorizedOnly", "transferCandidatesOnly")
+_FLAGS = ("uncategorizedOnly", "transferCandidatesOnly", "householdTransfersOnly")
 _KEYS = (*_TEXT, *_LISTS, *_AMOUNTS, *_FLAGS, "direction")
 
 _DECIMAL = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", re.ASCII)

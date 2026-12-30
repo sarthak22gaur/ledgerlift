@@ -68,7 +68,7 @@ You can read the scripts first: [install.sh](scripts/install.sh) and [install.ps
 
 ## First use
 
-1. To look around first, choose **Try sample data**. It opens a made-up household that is kept apart from your own data.
+1. To look around first, choose **Try sample data**. It opens a made-up household of two people that is kept apart from your own data.
 2. Download a few months of statements from your bank's website.
 3. Drop the files on the page, or click **Choose files**. LedgerLift finds out which bank and account each file belongs to, and shows what it would add. Nothing is saved until you click **Import**.
 4. Answer what it asks. It only asks when it can't be sure, for example which of two cards a file belongs to.
@@ -79,6 +79,10 @@ Many merchants get a category by themselves. Where one is wrong, correct it, and
 ### More than one person
 
 Open **Settings → People → Add someone**, then say whose each account is: yours, theirs or shared. When you add statements after that, LedgerLift knows whose they are by the account number. If a file has none, or a new one, it asks **Whose is this?** You can also choose the person before you drop the files. Change the owner of an account under **Statements → Accounts**.
+
+Choose whose numbers to see at the top of each page: everyone's, one person's with or without what is shared, or only what is shared. **Home** also compares what each person spent.
+
+Money that goes from one person to another isn't income or spending. In one person's numbers it is listed as **Within the household**. When LedgerLift isn't sure whether two payments belong together, it asks under **Review → Transfers**. It finds more by itself if you add the names your banks use under **Settings → People → Names on statements**.
 
 ## Every month
 

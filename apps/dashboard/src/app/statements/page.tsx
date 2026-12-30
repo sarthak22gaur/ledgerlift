@@ -6,12 +6,12 @@ import type { AccountsData } from "@/components/statements/accounts-editor";
 import { AddFiles } from "@/components/statements/add-files";
 import { ImportList } from "@/components/statements/import-list";
 import { StatementList } from "@/components/statements/statement-list";
-import { useApi, useIsSample } from "@/lib/api";
+import { useApi, useIsSample, useViewApi } from "@/lib/api";
 import type { Coverage, Statement } from "@/lib/statements";
 
 function Statements({ statements }: { statements: Statement[] }) {
   const accounts = useApi<AccountsData>("/api/rules/accounts").data;
-  const coverage = useApi<Coverage[]>("/api/coverage").data;
+  const coverage = useViewApi<Coverage[]>("/api/coverage").data;
   const onlyProblems = useSearchParams().get("show") === "problems";
   const sample = useIsSample();
   return (

@@ -136,11 +136,11 @@ def test_review_applies_override_patterns_as_the_rule_engine_does(tmp_path: Path
     db = tmp_path / "ledger.sqlite"
     build_ledger(db, [Entry(CHASE_CARD, date(2025, 1, 3), -5.0, "SYNTHETIC SHOP", confidence=0.5, category="Fees")])
     conn = store.get_connection(db)
-    assert reads.categorization_review(conn, {})["total"] == 1
+    assert reads.categorization_review(conn, None, {})["total"] == 1
     rules.save_category_override(
         conn, rules.OverrideEntry(id="python", pattern=r"\Asynthetic (?P<rest>shop)\Z", category="Shopping")
     )
-    assert reads.categorization_review(conn, {})["total"] == 0
+    assert reads.categorization_review(conn, None, {})["total"] == 0
 
 
 def test_months_are_grouped_into_ranges() -> None:
@@ -152,7 +152,7 @@ def test_months_are_grouped_into_ranges() -> None:
 
 def test_unresolved_descriptions_are_grouped(ledger, tmp_path: Path) -> None:
     _, conn = ledger
-    groups = unresolved_groups(conn, "merchants")
+    groups = unresolved_groups(conn, None, "merchants")
     assert [(g.description, g.count, g.spend) for g in groups] == [("SYNTHETIC SHOP", 2, 12.5)]
     write_unresolved_csv(groups, tmp_path / "out" / "report.csv")
     rows = list(csv.reader((tmp_path / "out" / "report.csv").open(encoding="utf-8")))

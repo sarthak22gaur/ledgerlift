@@ -250,15 +250,19 @@ def _add_numbers(conn: sqlite3.Connection, account_id: int, numbers: Iterable[st
     )
 
 
-def learn_numbers(conn: sqlite3.Connection, account_id: int, numbers: Iterable[str]) -> list[str]:
+def learn_numbers(
+    conn: sqlite3.Connection, account_id: int, numbers: Iterable[str], chosen: bool = False
+) -> list[str]:
     """Note the numbers a file has, except those that belong to another account of its kind.
 
-    Returns the ones that are new.
+    If the user chose the account, someone else's card can have the same digits. Both accounts
+    then have them, and the next file is asked about. Returns the ones that are new.
     """
     known = accounts_by_id(conn)
     account = known.pop(account_id)
     others = {
         number for other in known.values() if other.statement_type == account.statement_type
+        and not (chosen and other.owner_id != account.owner_id)
         for number in other.numbers
     }
     new = [number for number in numbers if number not in others and number not in account.numbers]
@@ -267,9 +271,20 @@ def learn_numbers(conn: sqlite3.Connection, account_id: int, numbers: Iterable[s
 
 
 def move_numbers(conn: sqlite3.Connection, old_id: int, new_id: int, numbers: Iterable[str]) -> None:
-    """Let the next files with these numbers go to another account."""
+    """Let the next files with these numbers go to another account.
+
+    Cards of two people can end in the same digits. If the old account still has a statement with
+    them, and the new one belongs to someone else, both keep them, so that the next file is asked about.
+    """
     numbers = list(numbers)
+    known = accounts_by_id(conn)
     for number in numbers:
+        if known[old_id].owner_id != known[new_id].owner_id and conn.execute(
+            "SELECT 1 FROM statements s JOIN source_files f ON f.file_hash = s.source_file_hash "
+            "WHERE f.account_id = ? AND instr(',' || s.account_numbers || ',', ',' || ? || ',')",
+            (old_id, number),
+        ).fetchone():
+            continue
         conn.execute(
             "UPDATE OR IGNORE account_numbers SET account_id = ? WHERE last4 = ? AND account_id = ?",
             (new_id, number, old_id),
@@ -328,11 +343,20 @@ def create_account(
     statement_type: str,
     display_name: str | None,
     numbers: tuple[str, ...] = (),
+    folder: str | None = None,
 ) -> Account:
-    """Add an account of a person, or of the whole household with None."""
+    """Add an account of a person, or of the whole household with None.
+
+    `folder` is where its first file is below raw/, such as chase/credit-2. The account gets that
+    name if it is free. Otherwise a later account could take it, and with it the folder.
+    """
+    institution, short_name = STATEMENT_TYPES[statement_type].institution, None
+    if folder is not None:
+        bank, _, name = folder.partition("/")
+        if bank == institution and re.fullmatch(r"\w[\w-]*", name) and not find_by_name(conn, bank, name):
+            short_name = name
     account = _add_account(
-        conn, owner_id, STATEMENT_TYPES[statement_type].institution,
-        new_short_name(conn, statement_type, numbers), statement_type,
+        conn, owner_id, institution, short_name or new_short_name(conn, statement_type, numbers), statement_type,
         (display_name or "").strip() or suggest_display_name(statement_type, numbers),
     )
     _add_numbers(conn, account.id, numbers)
@@ -484,6 +508,13 @@ def save_entries(conn: sqlite3.Connection, entries: Iterable[dict[str, Any]]) ->
     conn.execute(
         "UPDATE accounts SET owner_id = main.owner_id FROM accounts main WHERE main.id = accounts.savings_of"
     )
+    _share_nothing_alone(conn)
+
+
+def _share_nothing_alone(conn: sqlite3.Connection) -> None:
+    """With one person, everything is theirs, even if a file calls it shared."""
+    if (person := only_person(conn)) is not None:
+        conn.execute("UPDATE accounts SET owner_id = ? WHERE owner_id IS NULL", (person,))
 
 
 def add_entry_numbers(conn: sqlite3.Connection, account_id: int, entry: dict[str, Any]) -> int:
@@ -506,3 +537,4 @@ def forget_other_people(conn: sqlite3.Connection, people: list[dict[str, Any]]) 
                 "DELETE FROM people WHERE id = ? AND NOT EXISTS (SELECT 1 FROM accounts WHERE owner_id = people.id)",
                 (person_id,),
             )
+    _share_nothing_alone(conn)

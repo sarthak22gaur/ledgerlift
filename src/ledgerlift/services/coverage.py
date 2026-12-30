@@ -7,6 +7,7 @@ from datetime import date
 from typing import Any
 
 from ledgerlift.coverage import AccountCoverage, analyze_coverage, format_month
+from ledgerlift.services.queries import Scope
 
 Month = tuple[int, int]
 
@@ -36,6 +37,10 @@ def _describe(coverage: AccountCoverage) -> dict[str, Any]:
     }
 
 
-def coverage_report(conn: sqlite3.Connection, today: date | None = None) -> list[dict[str, Any]]:
+def coverage_report(conn: sqlite3.Connection, scope: Scope, today: date | None = None) -> list[dict[str, Any]]:
     """Coverage by account, without statements that the bank may not have made available yet."""
-    return [_describe(coverage) for coverage in analyze_coverage(conn, today, published_only=True)]
+    return [
+        _describe(coverage)
+        for coverage in analyze_coverage(conn, today, published_only=True)
+        if scope is None or coverage.account.id in scope
+    ]

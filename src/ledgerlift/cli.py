@@ -94,6 +94,31 @@ def _chosen_owner(conn: sqlite3.Connection, person: str | None, shared: bool) ->
         return Owner(find_person(conn, person))
 
 
+def _view_options(command):
+    """Let a command take --person NAME, --shared or both. `_chosen_view` understands them."""
+    for option in (
+        click.option("--shared", is_flag=True, help="Only the shared accounts. With --person, those too"),
+        click.option("--person", default=None, metavar="NAME", help="Only this person's accounts"),
+    ):
+        command = option(command)
+    return command
+
+
+def _chosen_view(
+    conn: sqlite3.Connection, person: str | None, shared: bool
+) -> tuple[tuple[int, ...] | None, str]:
+    """The accounts to show, or None for all, and what to add to the names of files about them."""
+    from ledgerlift.services.people import find_person
+    from ledgerlift.services.views import Everyone, Person, Shared, UnknownPerson, accounts_in, file_label
+
+    with _account_errors():
+        view = Person(find_person(conn, person), shared) if person is not None else Shared() if shared else Everyone()
+        try:
+            return accounts_in(conn, view), file_label(conn, view)
+        except UnknownPerson as exc:
+            raise click.ClickException("There is only one person, so nothing is shared.") from exc
+
+
 @contextmanager
 def _account_errors() -> Iterator[None]:
     """Show why something can't be done with people and accounts, without a traceback."""
@@ -560,12 +585,25 @@ def parse(
     is_flag=True,
     help="Also export net versions excluding both sides of all matched transfer pairs",
 )
+@_view_options
 @click.pass_obj
-def export_cmd(paths: Paths, net: bool) -> None:
-    """Export canonical transactions to CSV and JSON."""
-    from ledgerlift.pipeline import export as do_export
+def export_cmd(paths: Paths, net: bool, person: str | None, shared: bool) -> None:
+    """Export canonical transactions to CSV and JSON.
+
+    With --person or --shared, that part goes to files of its own. The others always have everyone.
+    """
+    from ledgerlift.pipeline import export as do_export, export_content
 
     conn = _open_ledger(paths)
+    scope, label = _chosen_view(conn, person, shared)
+    if scope is not None:
+        paths.exports.mkdir(parents=True, exist_ok=True)
+        for suffix, without_transfers in (("", False), ("_net", True)) if net else (("", False),):
+            for kind in ("csv", "json"):
+                path = paths.exports / f"canonical_transactions-{label}{suffix}.{kind}"
+                path.write_bytes(export_content(conn, scope, kind, without_transfers))
+                click.echo(f"Wrote {path}")
+        return
     counts = do_export(conn, paths, net=net)
 
     click.echo("Export complete:")
@@ -597,12 +635,15 @@ def status(paths: Paths) -> None:
 @cli.command()
 @click.argument("what", type=click.Choice(["merchants", "categories"]), default="merchants")
 @click.option("--limit", "-n", type=int, default=30, help="Max items to show")
+@_view_options
 @click.pass_obj
-def unresolved(paths: Paths, what: str, limit: int) -> None:
+def unresolved(paths: Paths, what: str, limit: int, person: str | None, shared: bool) -> None:
     """Show unresolved merchants or categories to help build rules."""
     from ledgerlift.services.unresolved import unresolved_groups, write_unresolved_csv
 
-    groups = unresolved_groups(_open_ledger(paths), what)
+    conn = _open_ledger(paths)
+    scope, label = _chosen_view(conn, person, shared)
+    groups = unresolved_groups(conn, scope, what)
     if not groups:
         click.echo(f"No unresolved {what} found.")
         return
@@ -614,19 +655,21 @@ def unresolved(paths: Paths, what: str, limit: int) -> None:
         click.echo(f"{group.count:>6}  ${group.spend:>9,.2f}  {group.description[:60]}")
     click.echo(f"\nTotal unresolved: {sum(group.count for group in groups)} transactions")
 
-    report_path = paths.exports / f"unresolved_{what}.csv"
+    report_path = paths.exports / f"unresolved_{what}{f'-{label}' if label else ''}.csv"
     write_unresolved_csv(groups, report_path)
     click.echo(f"\nFull report: {report_path}")
 
 
 @cli.command()
+@_view_options
 @click.pass_obj
-def transfers(paths: Paths) -> None:
+def transfers(paths: Paths, person: str | None, shared: bool) -> None:
     """Show matched transfer pairs across accounts."""
     from ledgerlift.services.transfers import find_transfer_pairs
 
     conn = _open_ledger(paths)
-    pairs, known = find_transfer_pairs(conn), accounts_by_id(conn)
+    scope, _ = _chosen_view(conn, person, shared)
+    pairs, known = find_transfer_pairs(conn, scope), accounts_by_id(conn)
     if not pairs:
         click.echo("No transfer pairs found.")
         return
@@ -743,13 +786,16 @@ def _show_intake(paths: Paths, results: list[IntakeResult], prefix: str = "") ->
 
 
 @cli.command()
+@_view_options
 @click.pass_obj
-def coverage(paths: Paths) -> None:
+def coverage(paths: Paths, person: str | None, shared: bool) -> None:
     """Show statement coverage and missing months for each account."""
     from ledgerlift.coverage import analyze_coverage, format_month
     from ledgerlift.services.coverage import group_months
 
-    results = analyze_coverage(_open_ledger(paths))
+    conn = _open_ledger(paths)
+    scope, _ = _chosen_view(conn, person, shared)
+    results = [cov for cov in analyze_coverage(conn) if scope is None or cov.account.id in scope]
 
     if not results:
         click.echo("No processed statements found. Run `ledgerlift parse` first.")

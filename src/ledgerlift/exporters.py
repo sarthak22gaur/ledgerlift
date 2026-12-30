@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+from collections.abc import Set
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -54,12 +55,16 @@ CSV_FIELDS = [
 ]
 
 
-def _columns(txn: CanonicalTransaction, accounts: dict[int, Account], people: dict[int, str]) -> dict[str, Any]:
+def _columns(
+    txn: CanonicalTransaction, accounts: dict[int, Account], people: dict[int, str], household_pairs: Set[str]
+) -> dict[str, Any]:
     """A transaction with its account in words, because an ID means nothing outside the ledger.
 
-    `household_transfer` says whether money was sent to or received from someone outside the
-    exported accounts. With all accounts exported it is always empty.
+    `household_pairs` are the transfers with one side outside the exported accounts. For those,
+    `household_transfer` says whether the money was sent or received. With all accounts exported
+    it is always empty.
     """
+    direction = "sent" if txn.amount < 0 else "received"
     account = accounts[txn.account_id]
     return {
         **txn.model_dump(exclude={"account_id"}),
@@ -67,7 +72,7 @@ def _columns(txn: CanonicalTransaction, accounts: dict[int, Account], people: di
         "institution": account.institution,
         "account": account.slug,
         "account_label": account.label,
-        "household_transfer": None,
+        "household_transfer": direction if txn.transfer_pair_id in household_pairs else None,
     }
 
 
@@ -127,7 +132,8 @@ def as_text_cell(text: str) -> str:
 
 
 def export_csv(
-    transactions: list[CanonicalTransaction], output_path: Path, accounts: dict[int, Account], people: dict[int, str]
+    transactions: list[CanonicalTransaction], output_path: Path, accounts: dict[int, Account], people: dict[int, str],
+    household_pairs: Set[str] = frozenset(),
 ) -> Path:
     """Export transactions to CSV."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,7 +142,7 @@ def export_csv(
         writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
         writer.writeheader()
         for txn in transactions:
-            values, row = _columns(txn, accounts, people), {}
+            values, row = _columns(txn, accounts, people, household_pairs), {}
             for field in CSV_FIELDS:
                 value = values[field]
                 if isinstance(value, (date, datetime)):
@@ -158,14 +164,15 @@ def export_csv(
 
 
 def export_json(
-    transactions: list[CanonicalTransaction], output_path: Path, accounts: dict[int, Account], people: dict[int, str]
+    transactions: list[CanonicalTransaction], output_path: Path, accounts: dict[int, Account], people: dict[int, str],
+    household_pairs: Set[str] = frozenset(),
 ) -> Path:
     """Export transactions to JSON."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     data = []
     for txn in transactions:
-        d = _columns(txn, accounts, people)
+        d = _columns(txn, accounts, people, household_pairs)
         # Convert enums to values
         for key, val in d.items():
             if hasattr(val, "value"):

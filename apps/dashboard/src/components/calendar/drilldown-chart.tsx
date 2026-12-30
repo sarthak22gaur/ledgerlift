@@ -8,10 +8,10 @@ import {
   TooltipComponent,
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import Link from "next/link";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { useChartColors } from "@/components/charts/use-chart-colors";
+import ViewLink from "@/components/view-link";
 import { formatCurrency, formatCompactCurrency } from "@/lib/currency";
 import { formatMonth } from "@/lib/date";
 
@@ -183,7 +183,7 @@ export default function DrilldownChart(props: DrilldownChartProps) {
         />
         <nav aria-label={props.mode === "year" ? "Years" : "Months"} className="mt-2 flex flex-wrap justify-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {targets.map(({ label, href }) => (
-            <Link key={label} href={href} className="underline underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">{label}</Link>
+            <ViewLink key={label} href={href} className="underline underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">{label}</ViewLink>
           ))}
         </nav>
       </CardContent>

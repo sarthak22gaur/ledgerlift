@@ -510,7 +510,7 @@ def _save_source_rows(
 
 
 def _merge(conn: sqlite3.Connection, keep: str, drop: str) -> None:
-    """`keep` then differs from everything that `drop` did."""
+    """`keep` takes over what the user said about `drop`: what it differs from, and its transfers."""
     inherited = {
         (keep, other)
         for row in conn.execute(
@@ -519,6 +519,16 @@ def _merge(conn: sqlite3.Connection, keep: str, drop: str) -> None:
         for other in set(row) - {keep, drop}
     }
     _remember_different(conn, inherited)
+    conn.executemany(
+        "INSERT OR IGNORE INTO transfer_answers (first_id, second_id, is_transfer) VALUES (?, ?, ?)",
+        [
+            (*sorted((keep, other)), is_transfer)
+            for first, second, is_transfer in conn.execute(
+                "SELECT first_id, second_id, is_transfer FROM transfer_answers WHERE ? IN (first_id, second_id)", (drop,)
+            ).fetchall()
+            for other in {first, second} - {keep, drop}
+        ],
+    )
     conn.execute("UPDATE raw_transactions SET transaction_id = ? WHERE transaction_id = ?", (keep, drop))
     conn.execute("DELETE FROM transactions WHERE transaction_id = ?", (drop,))
 

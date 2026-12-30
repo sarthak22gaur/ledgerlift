@@ -1,15 +1,16 @@
 "use client";
 
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import DataPage from "@/components/layout/data-page";
 import { CreateRuleDialog, type CreateRuleMode } from "@/components/rules/create-rule-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { DownloadButton } from "@/components/ui/download-button";
 import Pagination from "@/components/ui/pagination";
+import ViewLink from "@/components/view-link";
 import { formatCurrency } from "@/lib/currency";
 import { count } from "@/lib/statements";
 import { cn } from "@/lib/utils";
+import { useView, viewHref } from "@/lib/view";
 
 type Group = {
   description: string;
@@ -35,6 +36,7 @@ function ruleFor(group: Group, merchants: boolean): CreateRuleMode {
 
 export default function UnresolvedPage() {
   const searchParams = useSearchParams();
+  const view = useView();
   const merchants = searchParams.get("what") === "merchants";
   const query = (page: number, what = merchants) => (
     new URLSearchParams({ ...(what ? { what: "merchants" } : {}), ...(page > 1 ? { page: String(page) } : {}) }).toString()
@@ -48,7 +50,7 @@ export default function UnresolvedPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div role="group" aria-label="Show" className="inline-flex rounded-lg bg-muted p-[3px]">
               {([[false, "Without a category"], [true, "Merchants without a rule"]] as const).map(([value, label]) => (
-                <Link
+                <ViewLink
                   key={label} href={url(1, value)} aria-current={merchants === value ? "true" : undefined}
                   className={cn(
                     "rounded-md px-2.5 py-1 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring",
@@ -56,18 +58,18 @@ export default function UnresolvedPage() {
                   )}
                 >
                   {label}
-                </Link>
+                </ViewLink>
               ))}
             </div>
             {groups.total > 0 && (
-              <DownloadButton path={`/api/review/unresolved/export${merchants ? "?what=merchants" : ""}`} variant="outline">Download as CSV</DownloadButton>
+              <DownloadButton path={viewHref(`/api/review/unresolved/export${merchants ? "?what=merchants" : ""}`, view)} variant="outline">Download as CSV</DownloadButton>
             )}
           </div>
           {groups.total === 0 ? (
             <div className="rounded-lg border border-dashed p-8 text-center">
               <h2 className="font-medium">{merchants ? "Every merchant has a rule" : "Everything has a category"}</h2>
               <p className="mt-2 text-sm text-muted-foreground">There is nothing to do here.</p>
-              <Link href="/monthly" className={buttonVariants({ variant: "outline", className: "mt-4" })}>See your spending</Link>
+              <ViewLink href="/monthly" className={buttonVariants({ variant: "outline", className: "mt-4" })}>See your spending</ViewLink>
             </div>
           ) : (
             <>
@@ -87,9 +89,9 @@ export default function UnresolvedPage() {
                       </p>
                     </div>
                     <div className="flex gap-2">
-                      <Link href={`/transactions?${new URLSearchParams({ search: group.description })}`} className={buttonVariants({ variant: "ghost" })}>
+                      <ViewLink href={`/transactions?${new URLSearchParams({ search: group.description })}`} className={buttonVariants({ variant: "ghost" })}>
                         View<span className="sr-only"> {group.description}</span>
-                      </Link>
+                      </ViewLink>
                       <CreateRuleDialog
                         mode={ruleFor(group, merchants)}
                         trigger={<Button variant="outline">Create rule<span className="sr-only"> for {group.description}</span></Button>}

@@ -22,6 +22,8 @@ These predicates are in `src/ledgerlift/services/queries.py`.
 - Total cashflow (overview, series, calendar) uses `NOT_INTERNAL_FLOW` to exclude matched pairs and internal sweeps. Preserve unpaired external flows, including unpaired card-payment debits. Orphan card-payment credits do not count as income.
 - Inbound reimbursements offset expenses. Outbound reimbursements count as expenses.
 - Category and merchant spending breakdowns use `NOT_DOUBLE_COUNTED`, which also excludes the Transfers and Credit Card Payment categories. Reuse the predicate that matches the metric.
+- A scope is applied as `account_id IN (...)` on top of these. A pair with one side outside the scope is a household transfer (`household_transfer`): neither income nor spending, and reported as `householdReceived` and `householdSent`. Whether it is one depends on the scope only, never on a filter.
+- What people's views show has to add up to Everyone. `tests/test_household.py` checks it on random households.
 - Transfer review uses candidate flags. Check both candidate and paired views when changing transfer review behavior.
 
 ## Filters
@@ -33,6 +35,8 @@ An account's filter value is its ID, as in `accounts=3,7`. Answers describe an a
 ## People
 
 `src/lib/people.ts` has everyone (`usePeople`) and groups things by owner (`groupByOwner`). With one person, only Settings → People may mention people. An owner of `null` means shared, so test for `undefined` where nobody was chosen.
+
+The address says whose numbers a page shows (`src/lib/view.ts`), separately from the filters. Load what depends on it with `useViewApi` or `DataPage`, which never keep one person's numbers on screen while another's load. Link with `ViewLink` and wrap other addresses in `viewHref`, or the choice gets lost; ESLint refuses `next/link`. `src/__tests__/view-ui.test.tsx` checks the links and requests of every page, so add new ones there. Settings are for the whole household (`DataPage household`), except the export.
 
 ## Routes & Components
 

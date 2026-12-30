@@ -1,12 +1,12 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
-import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Check, ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import ViewLink from "@/components/view-link";
 import { formatDate } from "@/lib/date";
 import { ApiError, postJson, refetchAll } from "@/lib/api";
 import { categoryChoiceId } from "@/lib/schemas";
@@ -159,8 +159,8 @@ export default function CategorizationReviewList({ transactions, total, page, pa
       <nav aria-label="Review pagination" className="flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-sm">
         <p className="text-muted-foreground">Page {page} of {Math.max(page, pages)} · up to {pageSize} per page</p>
         <div className="flex gap-2">
-          {page > 1 ? <Link href={pageHref(page - 1)} className={buttonVariants({ variant: "outline", size: "sm" })}><ChevronLeft className="size-4" />Previous</Link> : <Button variant="outline" size="sm" disabled><ChevronLeft className="size-4" />Previous</Button>}
-          {page < pages ? <Link href={pageHref(page + 1)} className={buttonVariants({ variant: "outline", size: "sm" })}>Next<ChevronRight className="size-4" /></Link> : <Button variant="outline" size="sm" disabled>Next<ChevronRight className="size-4" /></Button>}
+          {page > 1 ? <ViewLink href={pageHref(page - 1)} className={buttonVariants({ variant: "outline", size: "sm" })}><ChevronLeft className="size-4" />Previous</ViewLink> : <Button variant="outline" size="sm" disabled><ChevronLeft className="size-4" />Previous</Button>}
+          {page < pages ? <ViewLink href={pageHref(page + 1)} className={buttonVariants({ variant: "outline", size: "sm" })}>Next<ChevronRight className="size-4" /></ViewLink> : <Button variant="outline" size="sm" disabled>Next<ChevronRight className="size-4" /></Button>}
         </div>
       </nav>
     </div>

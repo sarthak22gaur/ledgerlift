@@ -53,7 +53,7 @@ def dates(conn, opened: str | None = None, closed: str | None = None, numbers=()
 
 
 def missing(conn, today: str) -> list[str]:
-    [account] = coverage_report(conn, date.fromisoformat(today))
+    [account] = coverage_report(conn, None, date.fromisoformat(today))
     assert not set(account["missing_months"]) & set(account["covered_months"])
     return account["missing_months"]
 

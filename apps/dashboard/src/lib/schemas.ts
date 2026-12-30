@@ -14,6 +14,7 @@ export const filterSchema = z.object({
   search: z.string().optional(),
   uncategorizedOnly: z.coerce.boolean().optional(),
   transferCandidatesOnly: z.coerce.boolean().optional(),
+  householdTransfersOnly: z.coerce.boolean().optional(),
 });
 
 // The API validates rule changes. These are the shapes it takes and returns.

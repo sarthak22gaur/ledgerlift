@@ -20,9 +20,11 @@ import pytest
 from starlette.testclient import TestClient
 
 from ledgerlift import __version__, backup, demo, store
+from ledgerlift.accounts import list_people
 from ledgerlift.demo import build_ledger, household
 from ledgerlift.paths import resolve_paths
 from ledgerlift.server.app import create_app
+from ledgerlift.services.transfers import possible_transfers
 from ledgerlift.services.unresolved import unresolved_groups
 from ledgerlift.store import get_connection, init_db
 from tests.conftest import OWN, PORT, App
@@ -156,6 +158,16 @@ def test_the_sample_stays_the_same_when_rules_run_again(paths) -> None:
         assert [tuple(row) for row in conn.execute(query)] == before
         days = conn.execute("SELECT MIN(transaction_date), MAX(transaction_date) FROM transactions").fetchone()
         assert days[0] == "2025-03-01" and days[1].startswith("2026-02")
+
+        assert list(list_people(conn).values()) == ["Alex", "Sam"]
+        [question] = possible_transfers(conn, None)
+        assert question["amount"] == 64.5
+        between = conn.execute(
+            """SELECT COUNT(*) FROM transactions a JOIN transactions b USING (transfer_pair_id)
+            JOIN accounts x ON x.id = a.account_id JOIN accounts y ON y.id = b.account_id
+            WHERE x.owner_id = 1 AND y.owner_id = 2"""
+        ).fetchone()[0]
+        assert between == 2  # a payment by Zelle, and Sam's card that Alex paid once
 
 
 # --- Backup and restore ---------------------------------------------------------
@@ -490,7 +502,7 @@ def test_a_link_only_downloads_from_the_ledger_it_was_shown_for(filled: App) -> 
 def test_unresolved_groups_match_the_command(client: TestClient, paths) -> None:
     with closing(get_connection(paths.db)) as conn:
         for what in ("categories", "merchants"):
-            groups = unresolved_groups(conn, what)
+            groups = unresolved_groups(conn, None, what)
             page = client.get("/api/review/unresolved/groups", params={"what": what}).json()
             assert [(g["description"], g["count"]) for g in page["data"]] == [(g.description, g.count) for g in groups]
             assert page["total"] == len(groups) and page["transactions"] == sum(g.count for g in groups)

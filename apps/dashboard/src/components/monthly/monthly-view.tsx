@@ -1,14 +1,15 @@
-import Link from "next/link";
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Layers3, Wallet } from "lucide-react";
+import HouseholdLine from "@/components/dashboard/household-line";
 import KpiCard from "@/components/dashboard/kpi-card";
 import CategoryBadge from "@/components/ui/category-badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { useApi, type FilterOptions } from "@/lib/api";
+import ViewLink from "@/components/view-link";
+import { useViewApi, type FilterOptions } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { accountName, formatInstitution } from "@/lib/display-names";
 import { filtersToSearchParams } from "@/lib/filters";
-import { monthlyTransactionUrl, monthlyUrl, nonDateFilters } from "@/lib/monthly";
+import { monthlyTransactionUrl, monthlyUrl, monthRange, nonDateFilters } from "@/lib/monthly";
 import { count } from "@/lib/statements";
 import type { MonthlyCategory, MonthlyOverview } from "@/server/data/types";
 
@@ -37,15 +38,15 @@ function PriorChange({ category }: { category: MonthlyCategory }) {
 }
 
 export function MonthlyScope({ data }: { data: MonthlyOverview }) {
-  const accounts = useApi<FilterOptions>("/api/filter-options").data?.accounts ?? [];
-  const labels: Record<string, string> = { institutions: "Bank", accounts: "Account", categories: "Category", merchants: "Merchant", direction: "In or out", minAmount: "Minimum amount", maxAmount: "Maximum amount", search: "Search", uncategorizedOnly: "Only uncategorized", transferCandidatesOnly: "Only possible transfers" };
+  const accounts = useViewApi<FilterOptions>("/api/filter-options").data?.accounts ?? [];
+  const labels: Record<string, string> = { institutions: "Bank", accounts: "Account", categories: "Category", merchants: "Merchant", direction: "In or out", minAmount: "Minimum amount", maxAmount: "Maximum amount", search: "Search", uncategorizedOnly: "Only uncategorized", transferCandidatesOnly: "Only possible transfers", householdTransfersOnly: "Only household transfers" };
   const active = [...filtersToSearchParams(nonDateFilters(data.filters)).entries()];
   if (!active.length) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs" aria-label="Active monthly filters">
       <span className="font-medium text-muted-foreground">Showing only</span>
       {active.map(([key, value]) => <span key={key} className="max-w-full break-words rounded-md bg-muted px-2 py-1">{labels[key] ?? key}: {key === "accounts" ? value.split(",").map((id) => accountName(accounts, Number(id))).join(", ") : key === "institutions" ? value.split(",").map(formatInstitution).join(", ") : value === "debit" ? "Money out" : value === "credit" ? "Money in" : value}</span>)}
-      <Link href={monthlyUrl(data.month, {})} className="rounded-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring">Clear filters</Link>
+      <ViewLink href={monthlyUrl(data.month, {})} className="rounded-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring">Clear filters</ViewLink>
     </div>
   );
 }
@@ -81,6 +82,7 @@ export default function MonthlyView({ data }: { data: MonthlyOverview }) {
             <KpiCard title="Money out" value={formatCurrency(data.metrics.totalExpenses)} subtitle="After what others paid back" icon={ArrowUpRight} />
             <KpiCard title="Left over" value={formatCurrency(data.metrics.netCashflow)} subtitle="Income minus money out" icon={Wallet} />
           </div>
+          <HouseholdLine metrics={data.metrics} filters={{ ...filters, ...monthRange(month) }} />
 
           <details className="rounded-lg border bg-muted/20 px-4 py-3 text-sm">
             <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">How these totals are calculated</summary>
@@ -114,7 +116,7 @@ export default function MonthlyView({ data }: { data: MonthlyOverview }) {
                 <TableBody>
                   {categories.length === 0 ? <TableRow><TableCell colSpan={needsComparisonAmount ? 7 : 6} className="py-10 text-center text-muted-foreground">No spending in this month.</TableCell></TableRow> : categories.map((category) => (
                     <TableRow key={category.category}>
-                      <TableCell><Link href={categoryLink(category.category)} className="inline-flex rounded-full outline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring" aria-label={`View ${category.category} spending`}><CategoryBadge category={category.category} /></Link></TableCell>
+                      <TableCell><ViewLink href={categoryLink(category.category)} className="inline-flex rounded-full outline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring" aria-label={`View ${category.category} spending`}><CategoryBadge category={category.category} /></ViewLink></TableCell>
                       <TableCell className="text-right font-mono tabular-nums">{formatCurrency(category.amount)}</TableCell>
                       <TableCell><div className="flex items-center justify-end gap-2"><div className="hidden h-1.5 w-16 overflow-hidden rounded-full bg-muted md:block" aria-hidden="true"><div className="h-full rounded-full bg-primary" style={{ width: `${category.percentage}%` }} /></div><span className="w-12 text-right tabular-nums">{category.percentage.toFixed(1)}%</span></div></TableCell>
                       <TableCell className="text-right tabular-nums">{category.count.toLocaleString()}</TableCell>
@@ -131,15 +133,15 @@ export default function MonthlyView({ data }: { data: MonthlyOverview }) {
           <Card>
             <CardHeader><CardTitle><h2>What changed</h2></CardTitle><CardDescription>{comparisonLabel}.</CardDescription></CardHeader>
             <CardContent className="grid gap-6 md:grid-cols-3">
-              <div className="space-y-2"><h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Most spent on</h3>{largest ? <><Link href={categoryLink(largest.category)} className="font-medium hover:underline">{largest.category}</Link><p className="text-2xl font-semibold tracking-tight">{formatCurrency(largest.amount)}</p><p className="text-xs text-muted-foreground">{largest.percentage.toFixed(1)}% of this month&apos;s spending</p></> : <p className="text-sm text-muted-foreground">No spending.</p>}</div>
-              <div className="space-y-2"><h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Largest increases</h3>{increases.length ? <ul className="space-y-2">{increases.map((category) => <li key={category.category} className="flex items-start justify-between gap-3 text-sm"><Link href={categoryLink(category.category)} className="hover:underline">{category.category}</Link><span className="shrink-0 font-mono tabular-nums">{signedCurrency(category.previousDifference!)}</span></li>)}</ul> : <p className="text-sm text-muted-foreground">{hasPriorData ? "Nothing went up." : "There is no data for the month before."}</p>}</div>
-              <div className="space-y-2"><h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">New this month</h3>{newCategories.length ? <ul className="space-y-2">{newCategories.map((category) => <li key={category.category} className="flex items-start justify-between gap-3 text-sm"><Link href={categoryLink(category.category)} className="hover:underline">{category.category}</Link><span className="shrink-0 font-mono tabular-nums">{formatCurrency(category.comparisonAmount)}</span></li>)}</ul> : <p className="text-sm text-muted-foreground">{hasPriorData ? "Nothing new." : "There is no data for the month before."}</p>}</div>
+              <div className="space-y-2"><h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Most spent on</h3>{largest ? <><ViewLink href={categoryLink(largest.category)} className="font-medium hover:underline">{largest.category}</ViewLink><p className="text-2xl font-semibold tracking-tight">{formatCurrency(largest.amount)}</p><p className="text-xs text-muted-foreground">{largest.percentage.toFixed(1)}% of this month&apos;s spending</p></> : <p className="text-sm text-muted-foreground">No spending.</p>}</div>
+              <div className="space-y-2"><h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Largest increases</h3>{increases.length ? <ul className="space-y-2">{increases.map((category) => <li key={category.category} className="flex items-start justify-between gap-3 text-sm"><ViewLink href={categoryLink(category.category)} className="hover:underline">{category.category}</ViewLink><span className="shrink-0 font-mono tabular-nums">{signedCurrency(category.previousDifference!)}</span></li>)}</ul> : <p className="text-sm text-muted-foreground">{hasPriorData ? "Nothing went up." : "There is no data for the month before."}</p>}</div>
+              <div className="space-y-2"><h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">New this month</h3>{newCategories.length ? <ul className="space-y-2">{newCategories.map((category) => <li key={category.category} className="flex items-start justify-between gap-3 text-sm"><ViewLink href={categoryLink(category.category)} className="hover:underline">{category.category}</ViewLink><span className="shrink-0 font-mono tabular-nums">{formatCurrency(category.comparisonAmount)}</span></li>)}</ul> : <p className="text-sm text-muted-foreground">{hasPriorData ? "Nothing new." : "There is no data for the month before."}</p>}</div>
             </CardContent>
           </Card>
 
           {data.merchants.length > 0 && <Card>
             <CardHeader><CardTitle><h2>Top merchants</h2></CardTitle></CardHeader>
-            <CardContent><ul className="divide-y">{data.merchants.slice(0, 5).map((merchant) => <li key={merchant.merchant}><Link href={monthlyTransactionUrl(month, filters, { merchant: merchant.merchant })} className="flex items-center justify-between gap-4 rounded-md py-3 text-sm outline-offset-2 hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring"><span className="min-w-0"><span className="block truncate font-medium">{merchant.merchant}</span><span className="text-xs text-muted-foreground">{count(merchant.count, "transaction")}</span></span><span className="flex shrink-0 items-center gap-3"><span className="font-mono tabular-nums">{formatCurrency(Math.abs(merchant.amount))}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" /></span></Link></li>)}</ul></CardContent>
+            <CardContent><ul className="divide-y">{data.merchants.slice(0, 5).map((merchant) => <li key={merchant.merchant}><ViewLink href={monthlyTransactionUrl(month, filters, { merchant: merchant.merchant })} className="flex items-center justify-between gap-4 rounded-md py-3 text-sm outline-offset-2 hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring"><span className="min-w-0"><span className="block truncate font-medium">{merchant.merchant}</span><span className="text-xs text-muted-foreground">{count(merchant.count, "transaction")}</span></span><span className="flex shrink-0 items-center gap-3"><span className="font-mono tabular-nums">{formatCurrency(Math.abs(merchant.amount))}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden="true" /></span></ViewLink></li>)}</ul></CardContent>
           </Card>}
         </>
       )}

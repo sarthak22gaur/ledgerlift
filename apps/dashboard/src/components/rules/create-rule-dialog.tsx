@@ -27,7 +27,9 @@ import type {
 import { postJson, refetchAll, useApi, type FilterOptions } from "@/lib/api";
 import { categoryChoiceId } from "@/lib/schemas";
 import { escapeText, fromWholeWords, plainText, wholeWords } from "@/lib/patterns";
+import { usePeople } from "@/lib/people";
 import { count } from "@/lib/statements";
+import { useView } from "@/lib/view";
 
 /** The transactions someone starts a rule from. */
 export type RuleSource = {
@@ -457,6 +459,9 @@ export function CreateRuleDialog({ mode, trigger }: Props) {
 
   const form = { onSubmit: submit, error, loading, onClose: () => handleOpenChange(false) };
   const { title, text } = heading(mode);
+  const several = usePeople().length > 1;
+  const forOne = useView().person !== null;
+  const isRule = mode.kind === "merchant-rule" || mode.kind === "category-rule";
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -464,7 +469,7 @@ export function CreateRuleDialog({ mode, trigger }: Props) {
       <DialogContent className="sm:max-w-lg" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription className="break-words">{text}</DialogDescription>
+          <DialogDescription className="break-words">{text}{several && forOne && isRule && " This applies to everyone."}</DialogDescription>
         </DialogHeader>
         {mode.kind === "merchant-rule" && <MerchantRuleLoader initial={mode.initial} from={mode.from} {...form} />}
         {mode.kind === "category-rule" && <CategoryRuleForm initial={mode.initial} {...form} />}

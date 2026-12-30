@@ -12,6 +12,7 @@ import { postJson, refetchAll, useIsSample, useRefreshStatus } from "@/lib/api";
 import { formatDate, formatDateRange } from "@/lib/date";
 import type { Account } from "@/lib/schemas";
 import { groupByOwner, usePeople } from "@/lib/people";
+import { useView } from "@/lib/view";
 import { count, type Coverage, type Statement } from "@/lib/statements";
 
 const fileName = (statement: Statement) => statement.relative_path.split("/").pop()!;
@@ -55,6 +56,7 @@ export function StatementList({ statements, accounts, coverage = [], onlyProblem
   const [problems, setProblems] = useState(onlyProblems);
   const sample = useIsSample();
   const people = usePeople();
+  const everyone = useView().person === null;
   const job = status.data?.job;
   const busy = working || !!job;
 
@@ -164,7 +166,7 @@ export function StatementList({ statements, accounts, coverage = [], onlyProblem
           <Button variant="outline" className="mt-3" onClick={() => { setAccount(""); setYear(""); setProblems(false); }}>Show all</Button>
         </div>
       )}
-      {people.length > 1 ? groupByOwner(people, [...groups], ([, files]) => files[0].account.ownerId).map((group) => (
+      {people.length > 1 && everyone ? groupByOwner(people, [...groups], ([, files]) => files[0].account.ownerId).map((group) => (
         <section key={group.owner} aria-label={group.name} className="space-y-3">
           <h3 className="pt-2 text-sm font-semibold">{group.name}</h3>
           {group.items.map(accountFiles)}

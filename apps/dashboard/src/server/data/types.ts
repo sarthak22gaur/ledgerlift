@@ -45,6 +45,7 @@ export type Transaction = {
   is_internal_payment_candidate: boolean;
   transfer_pair_id: string | null;
   transfer_match_confidence: number | null;
+  other_account?: NamedAccount | null; // the other side of a matched transfer
   parser_name: string;
   parser_version: string;
   import_timestamp: string; // TIMESTAMP as ISO string
@@ -67,6 +68,9 @@ export type OverviewMetrics = {
   transactionCount: number;
   transferPairCount: number;
   transferAmount: number;
+  householdReceived: number; // from accounts of the household that aren't shown
+  householdSent: number;
+  netAfterHousehold: number;
 };
 
 export type CashflowSeries = {
@@ -143,6 +147,7 @@ export type FilterParams = {
   search?: string;
   uncategorizedOnly?: boolean;
   transferCandidatesOnly?: boolean;
+  householdTransfersOnly?: boolean; // between the accounts shown and others of the household
 };
 
 export type PaginatedResult<T> = {
@@ -175,6 +180,7 @@ export type Overview = {
   merchants: MerchantSummary[];
   recentResult: PaginatedResult<Transaction>;
   dateRange: { minDate: string; maxDate: string };
+  byPerson: { ownerId: number | null; expenses: number }[]; // empty unless there are several people and all are shown
 };
 
 export type AccountSummary = {
@@ -185,7 +191,13 @@ export type AccountSummary = {
   total_expenses: number;
 };
 
+/** One side of a transfer that only the user can confirm. */
+export type TransferSide = { transaction_id: string; account: NamedAccount; date: string; description: string };
+
+export type PossibleTransfer = { amount: number; from: TransferSide; to: TransferSide };
+
 export type TransferReview = {
+  possible: PossibleTransfer[];
   pairs: TransferPair[];
   unmatched: PaginatedResult<Transaction>;
 };

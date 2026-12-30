@@ -1,7 +1,11 @@
+"use client";
+
 import { DollarSign, TrendingUp, TrendingDown, CircleHelp, ArrowRightLeft } from "lucide-react";
 import type { OverviewMetrics } from "@/server/data/types";
 import { formatCurrency } from "@/lib/currency";
 import KpiCard from "@/components/dashboard/kpi-card";
+import { usePeople } from "@/lib/people";
+import { useView, viewAccounts } from "@/lib/view";
 
 type KpiGridProps = {
   metrics: OverviewMetrics;
@@ -9,6 +13,8 @@ type KpiGridProps = {
 
 export default function KpiGrid({ metrics }: KpiGridProps) {
   const net = metrics.netCashflow;
+  const people = usePeople();
+  const view = useView();
 
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -30,7 +36,7 @@ export default function KpiGrid({ metrics }: KpiGridProps) {
       />
       {metrics.transferPairCount > 0 ? (
         <KpiCard
-          title="Between your accounts"
+          title={`Between ${viewAccounts(people, view)}`}
           value={formatCurrency(metrics.transferAmount)}
           icon={ArrowRightLeft}
           subtitle="Not counted as income or expenses"

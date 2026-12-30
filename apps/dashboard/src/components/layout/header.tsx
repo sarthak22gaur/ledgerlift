@@ -3,6 +3,7 @@
 import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import RefreshStatus from "@/components/layout/refresh-status";
+import { useViewTitle, ViewSwitch } from "@/components/people/view-switch";
 
 type HeaderProps = {
   pageTitle: string;
@@ -11,6 +12,8 @@ type HeaderProps = {
 };
 
 export default function Header({ pageTitle, children }: HeaderProps) {
+  const shown = useViewTitle();
+
   function toggle() {
     const dark = document.documentElement.classList.toggle("dark");
     try {
@@ -22,9 +25,10 @@ export default function Header({ pageTitle, children }: HeaderProps) {
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background px-4 sm:px-6">
-      <h1 className="truncate text-lg font-semibold tracking-tight">{pageTitle}</h1>
+      <h1 className="truncate text-lg font-semibold tracking-tight">{pageTitle}{shown && <span className="sr-only">, {shown}</span>}</h1>
 
       <div className="flex shrink-0 items-center gap-2">
+        <ViewSwitch />
         <RefreshStatus />
         {children}
         <Button variant="ghost" size="icon" onClick={toggle} aria-label="Toggle dark mode">

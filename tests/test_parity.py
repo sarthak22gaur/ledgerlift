@@ -97,6 +97,20 @@ def _query_string(text: str) -> dict[str, str]:
     return first_values(QueryParams(text).multi_items())
 
 
+# What answers have gained since the results were recorded.
+_ADDED = {"householdReceived", "householdSent", "netAfterHousehold", "other_account", "isEmpty"}
+
+
+def _without_additions(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _without_additions(item) for key, item in value.items() if key not in _ADDED}
+    return [_without_additions(item) for item in value] if isinstance(value, list) else value
+
+
+def _everyone(read: Callable) -> Callable:
+    return lambda conn, *args: _without_additions(read(conn, None, *args))
+
+
 def _walk(read: Callable) -> Callable:
     def run(conn: sqlite3.Connection, filters: dict, size: int, *sort: str) -> list[dict]:
         pages = [read(conn, filters, 1, size, *sort)]
@@ -116,32 +130,32 @@ def _rule_tables(conn: sqlite3.Connection) -> dict[str, Any]:
 FUNCTIONS: dict[str, Callable] = {
     "parseFilters": lambda conn, text: parse_filters(_query_string(text)),
     "parseMonthlyFilters": lambda conn, text: parse_monthly_filters(_query_string(text)),
-    "getOverviewMetrics": reads.overview_metrics,
-    "getCashflowSeries": reads.cashflow_series,
-    "getCategoryBreakdown": reads.category_breakdown,
-    "getTopMerchants": reads.top_merchants,
-    "getAccountSummary": reads.account_summary,
-    "getTransferPairs": reads.transfer_pairs,
+    "getOverviewMetrics": _everyone(reads.overview_metrics),
+    "getCashflowSeries": _everyone(reads.cashflow_series),
+    "getCategoryBreakdown": _everyone(reads.category_breakdown),
+    "getTopMerchants": _everyone(reads.top_merchants),
+    "getAccountSummary": _everyone(reads.account_summary),
+    "getTransferPairs": _everyone(reads.transfer_pairs),
     "getTransactionById": reads.transaction_by_id,
-    "getCategoryDetails": reads.category_details,
-    "getMerchantDetails": reads.merchant_details,
-    "getCalendarYearSeries": reads.calendar_year_series,
-    "getCalendarMonthSeries": reads.calendar_month_series,
-    "getCalendarYearHeatmap": reads.calendar_year_heatmap,
-    "getCalendarDayHeatmap": reads.calendar_day_heatmap,
-    "getDayOfWeekSeries": reads.day_of_week_series,
-    "getSeasonSeries": reads.season_series,
-    "getMonthOfYearSeries": reads.month_of_year_series,
-    "getMonthlyOverview": lambda conn, month, filters, today: reads.monthly_overview(
+    "getCategoryDetails": _everyone(reads.category_details),
+    "getMerchantDetails": _everyone(reads.merchant_details),
+    "getCalendarYearSeries": _everyone(reads.calendar_year_series),
+    "getCalendarMonthSeries": _everyone(reads.calendar_month_series),
+    "getCalendarYearHeatmap": _everyone(reads.calendar_year_heatmap),
+    "getCalendarDayHeatmap": _everyone(reads.calendar_day_heatmap),
+    "getDayOfWeekSeries": _everyone(reads.day_of_week_series),
+    "getSeasonSeries": _everyone(reads.season_series),
+    "getMonthOfYearSeries": _everyone(reads.month_of_year_series),
+    "getMonthlyOverview": lambda conn, month, filters, today: _everyone(reads.monthly_overview)(
         conn, month, filters, date.fromisoformat(today)
     ),
-    "getDateRange": lambda conn: reads.date_range(conn, date.fromisoformat(TODAY)),
-    "getFilterOptions": reads.filter_options,
-    "walkTransactions": _walk(reads.transactions),
-    "walkMerchants": _walk(reads.all_merchants),
-    "walkUnresolved": _walk(reads.unresolved_transactions),
-    "walkTransferCandidates": _walk(reads.transfer_candidates),
-    "walkCategorizationReview": _walk(reads.categorization_review),
+    "getDateRange": lambda conn: reads.date_range(conn, None, date.fromisoformat(TODAY)),
+    "getFilterOptions": _everyone(reads.filter_options),
+    "walkTransactions": _walk(_everyone(reads.transactions)),
+    "walkMerchants": _walk(_everyone(reads.all_merchants)),
+    "walkUnresolved": _walk(_everyone(reads.unresolved_transactions)),
+    "walkTransferCandidates": _walk(_everyone(reads.transfer_candidates)),
+    "walkCategorizationReview": _walk(_everyone(reads.categorization_review)),
     "listMerchantRules": rules.list_merchant_rules,
     "listCategoryRules": rules.list_category_rules,
     "listMerchantOverrides": rules.list_merchant_overrides,
@@ -315,10 +329,11 @@ def test_money_in_without_a_category_is_income(tmp_path: Path) -> None:
         [(amount,)] = conn.execute(
             "SELECT amount FROM transactions WHERE amount > 0 AND category_normalized IS NULL"
         )
-        former = reads.overview_metrics(_FormerIncomeCondition(conn), {})
-        assert reads.overview_metrics(conn, {}) == former | {
+        former = reads.overview_metrics(_FormerIncomeCondition(conn), None, {})
+        assert reads.overview_metrics(conn, None, {}) == former | {
             "totalIncome": former["totalIncome"] + amount,
             "netCashflow": former["netCashflow"] + amount,
+            "netAfterHousehold": former["netCashflow"] + amount,
         }
 
 

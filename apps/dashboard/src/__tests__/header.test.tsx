@@ -6,6 +6,8 @@ import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Header from "@/components/layout/header";
 
+vi.mock("next/navigation", () => ({ usePathname: () => "/", useRouter: () => ({ push: vi.fn() }), useSearchParams: () => new URLSearchParams() }));
+
 describe("header theme hydration", () => {
   let root: Root | undefined;
   let container: HTMLDivElement;

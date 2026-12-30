@@ -15,6 +15,7 @@ from ledgerlift import backup, store
 from ledgerlift.accounts import Owner, create_account, list_accounts, list_people, savings_part, set_owner
 from ledgerlift.cli import cli
 from ledgerlift.detection import find_accounts
+from ledgerlift.hashing import hash_file
 from ledgerlift.paths import resolve_paths
 from ledgerlift.services import NotPossible, people
 from ledgerlift.services.people import NewPerson
@@ -376,8 +377,74 @@ def test_a_folder_that_belongs_to_nobody_asks_in_the_app(app: App) -> None:
     app.start()
     [statement] = app.statements()
     assert statement["account"]["ownerId"] == sam and statement["relative_path"] == "amex/credit-2/2025/a.csv"
+    # The account has the folder's name, so nobody else's can take the folder over.
+    assert _owners(app) == {"amex/credit-2": "Sam"}
     assert [path for path in app.paths.raw.rglob("*") if path.is_file()] == [file]
     assert _send(app, "POST", "/scan", {})["waiting"] == 0
+
+
+def test_two_cards_with_the_same_digits_are_asked_about_after_a_move(app: App, tmp_path: Path) -> None:
+    """A move or a choice can show that a number is on two cards. No file may then go to one of them by itself."""
+    app.add(_card(tmp_path, "1234"), _card(tmp_path, "1234", FEBRUARY))
+    app.start()
+    _, sam = _household(app)
+    file_hash = next(s["file_hash"] for s in app.statements() if s["statement_start_date"].startswith("2025-02"))
+    _send(app, "PATCH", f"/statements/{file_hash}", {"account": {"name": "Sam's", "owner_id": sam}})
+    march = _card(tmp_path, "1234", month(2025, 3))
+    assert app.add(march)[march.name]["state"] == "needs_account"
+    # When the old account has no such statement any more, the number moves along.
+    [last] = [s["file_hash"] for s in app.statements() if s["account"]["ownerId"] != sam]
+    [sams] = [s["account"]["id"] for s in app.statements() if s["account"]["ownerId"] == sam]
+    _send(app, "PATCH", f"/statements/{last}", {"account": {"id": sams}})
+    app.change(app.items()[march.name])
+    assert app.items()[march.name]["account"]["ownerId"] == sam
+
+
+def test_choosing_an_account_teaches_it_a_number_that_someone_else_has(app: App, tmp_path: Path) -> None:
+    app.add(_card(tmp_path, "1234"))
+    app.start()
+    _, sam = _household(app)
+    _send(app, "POST", "/rules/accounts", {"statement_type": "chase_credit", "owner_id": sam})
+    [sams] = [account for account, owner in _owners(app).items() if owner == "Sam"]
+    february, march = _card(tmp_path, "1234", FEBRUARY), _card(tmp_path, "1234", month(2025, 3))
+    app.change(app.add(february)[february.name], account={"id": app.account(sams)})
+    app.start()
+    assert app.add(march)[march.name]["state"] == "needs_account"
+
+
+def test_whose_a_file_is_goes_before_an_attempt_that_failed(app: App, tmp_path: Path) -> None:
+    app.add(amex(tmp_path, "pat.csv", [LUNCH]))
+    app.start()
+    _, sam = _household(app)
+    file = amex(tmp_path, "sam.csv", [(date(2025, 2, 3), "BOOKS", 5)])
+    with closing(get_connection(app.paths.db)) as conn, transaction(conn):
+        conn.execute(
+            "INSERT INTO source_files (file_hash, relative_path, account_id, parse_status) VALUES (?, ?, ?, 'failed')",
+            (hash_file(file), "amex/credit/2025/sam.csv", app.account("amex/credit")),
+        )
+    item = _add_for(app, sam, file)["sam.csv"]
+    assert (item["state"], item["account"]["ownerId"]) == ("ready", sam)
+
+
+def test_an_account_suggested_for_one_person_is_asked_about_when_there_are_two(app: App, tmp_path: Path) -> None:
+    items = app.add(_card(tmp_path, "7777"), amex(tmp_path, "a.csv", [LUNCH]))
+    card = next(item for name, item in items.items() if name != "a.csv")
+    app.change(card, account={"statement_type": "chase_credit", "name": "Card"})
+    assert app.items()["a.csv"]["state"] == "ready"
+    _household(app)
+    assert app.items()["a.csv"]["state"] == "needs_account"
+
+
+@pytest.mark.parametrize("before", ([], ["Sam"]))
+def test_an_accounts_file_with_one_person_shares_nothing(tmp_db, tmp_path: Path, before: list[str]) -> None:
+    _, conn = tmp_db
+    for name in before:
+        people.add_person(conn, NewPerson(name=name))
+    data = {"people": [{"name": "Me"}], "accounts": [{"account": "amex/credit", "owner": "shared"}]}
+    (tmp_path / "accounts.yaml").write_text(yaml.safe_dump(data))
+    store.replace_rules(conn, tmp_path)
+    assert list(list_people(conn).values()) == ["Me"]
+    assert [list_people(conn)[account.owner_id] for account in list_accounts(conn)] == ["Me"]
 
 
 # --- Commands -------------------------------------------------------------------

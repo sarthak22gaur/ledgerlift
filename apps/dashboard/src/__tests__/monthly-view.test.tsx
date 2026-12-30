@@ -9,7 +9,7 @@ import MonthlyView from "@/components/monthly/monthly-view";
 import type { MonthlyOverview } from "@/server/data/types";
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }), useSearchParams: () => new URLSearchParams() }));
 
 const everyday = { id: 3, name: "Everyday", institution: "Example Bank", ownerId: 1 };
 const savings = { ...everyday, id: 4, name: "Savings" };
@@ -19,7 +19,7 @@ const fixture: MonthlyOverview = {
   latestImportedDate: "2026-11-10", selectedLatestDate: "2026-11-10", transactionCount: 4,
   comparisonDay: 10, comparisonEndDate: "2026-11-10", categorySpending: 120,
   filters: { institutions: ["Example Bank"], accounts: [3], search: "sample" },
-  metrics: { totalIncome: 500, totalExpenses: 95, netCashflow: 405, uncategorizedSpend: 20, transactionCount: 4, transferPairCount: 0, transferAmount: 0 },
+  metrics: { totalIncome: 500, totalExpenses: 95, netCashflow: 405, uncategorizedSpend: 20, transactionCount: 4, transferPairCount: 0, transferAmount: 0, householdReceived: 0, householdSent: 0, netAfterHousehold: 405 },
   categories: [
     { category: "Utilities", amount: 100, count: 2, percentage: 100 / 120 * 100, comparisonAmount: 100, previousAmount: 50, previousDifference: 50, previousPercent: 100, threeMonthAverage: 60, isNew: false },
     { category: "Uncategorized", amount: 20, count: 1, percentage: 20 / 120 * 100, comparisonAmount: 20, previousAmount: 0, previousDifference: 20, previousPercent: null, threeMonthAverage: 0, isNew: true },

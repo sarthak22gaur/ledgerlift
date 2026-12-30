@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 from rapidfuzz import fuzz
@@ -19,43 +22,62 @@ logger = logging.getLogger(__name__)
 
 CENT = Decimal("0.01")
 MIN_MATCH_SCORE = 0.6
+OTHER_OWNER_PENALTY = 0.1  # as much as one more day between the two
+
+
+@dataclass(frozen=True)
+class Household:
+    """What is known about whose the accounts are. Empty for one person."""
+
+    owners: Mapping[int, int | None] = field(default_factory=dict)  # by account, None: shared
+    names: Mapping[int, tuple[str, ...]] = field(default_factory=dict)  # by person, as banks write them
+    answers: Mapping[tuple[str, str], bool] = field(default_factory=dict)  # by sorted IDs: is it a transfer?
 
 
 def match_transfer_pairs(
     transactions: list[CanonicalTransaction],
     date_tolerance_days: int = 5,
     amount_tolerance: Decimal = Decimal("0.01"),
+    household: Household = Household(),
 ) -> list[CanonicalTransaction]:
     """Match transfer pairs across accounts and assign transfer_pair_id.
 
+    Pairs that the user confirmed come first, and those they denied are never made.
+
     Algorithm:
-    1. Filter candidates (is_transfer_candidate or is_internal_payment_candidate).
+    1. Filter candidates (is_transfer_candidate or is_internal_payment_candidate, or a
+       payment that mentions someone in the household).
     2. Group by cent-quantized abs(amount), then compare compatible buckets.
     3. Score all valid candidate edges using date proximity, IPC agreement, and
        description similarity.
-    4. Greedily commit highest-scoring edges above the match threshold.
+    4. Greedily commit highest-scoring edges above the match threshold. Between accounts of
+       different owners, an edge has to wait as if it were a day further apart.
     5. Generate transfer_pair_id from sorted transaction IDs.
     """
-    # Separate candidates from non-candidates
-    candidates: list[CanonicalTransaction] = []
-    candidate_indices: dict[str, int] = {}  # txn_id -> index in transactions
+    matched_pairs: list[tuple[CanonicalTransaction, CanonicalTransaction, float]] = []
+    already_matched: set[str] = set()
+    by_id = {txn.transaction_id: txn for txn in transactions} if household.answers else {}
+    for pair, is_transfer in sorted(household.answers.items()):
+        if not is_transfer or not by_id.keys() >= set(pair) or already_matched.intersection(pair):
+            continue
+        first, second = by_id[pair[0]], by_id[pair[1]]
+        if _can_be_two_sides(first, second, amount_tolerance):
+            matched_pairs.append((first, second, 1.0))
+            already_matched.update(pair)
 
-    for i, txn in enumerate(transactions):
-        if txn.is_transfer_candidate or txn.is_internal_payment_candidate:
-            candidates.append(txn)
-            candidate_indices[txn.transaction_id] = i
-
-    if not candidates:
-        return transactions
+    mentioned = _mentioned_people(transactions, household)
+    candidates = [
+        txn for txn in transactions
+        if txn.transaction_id not in already_matched
+        and (_is_flagged(txn) or txn.transaction_id in mentioned)
+    ]
 
     amount_buckets: dict[Decimal, list[CanonicalTransaction]] = defaultdict(list)
     for txn in candidates:
         key = abs(txn.amount).quantize(CENT)
         amount_buckets[key].append(txn)
 
-    matched_pairs: list[tuple[CanonicalTransaction, CanonicalTransaction, float]] = []
-    already_matched: set[str] = set()
-    edges: list[tuple[float, int, str, str, CanonicalTransaction, CanonicalTransaction]] = []
+    edges: list[tuple[float, int, str, str, float, CanonicalTransaction, CanonicalTransaction]] = []
 
     amount_keys = sorted(amount_buckets)
     for i, amount_key in enumerate(amount_keys):
@@ -78,13 +100,22 @@ def match_transfer_pairs(
                         continue
                     score, date_diff = edge
                     pair_ids = sorted([txn_a.transaction_id, txn_b.transaction_id])
-                    edges.append((score, date_diff, pair_ids[0], pair_ids[1], txn_a, txn_b))
+                    if household.answers.get((pair_ids[0], pair_ids[1])) is False:
+                        continue
+                    if not (
+                        _may_pair(txn_a, txn_b, mentioned, household) and _may_pair(txn_b, txn_a, mentioned, household)
+                    ):
+                        continue
+                    rank = score
+                    if household.owners.get(txn_a.account_id) != household.owners.get(txn_b.account_id):
+                        rank, date_diff = score - OTHER_OWNER_PENALTY, date_diff + 1
+                    edges.append((rank, date_diff, pair_ids[0], pair_ids[1], score, txn_a, txn_b))
 
     edges.sort(key=lambda e: (-e[0], e[1], e[2], e[3]))
 
-    for score, _date_diff, _id_a, _id_b, txn_a, txn_b in edges:
+    for _rank, _date_diff, _id_a, _id_b, score, txn_a, txn_b in edges:
         if score < MIN_MATCH_SCORE:
-            break
+            continue
         if txn_a.transaction_id in already_matched or txn_b.transaction_id in already_matched:
             continue
         confidence = _confidence_from_score(score)
@@ -115,6 +146,53 @@ def match_transfer_pairs(
     return result
 
 
+def _is_flagged(txn: CanonicalTransaction) -> bool:
+    return txn.is_transfer_candidate or txn.is_internal_payment_candidate
+
+
+def _mentioned_people(
+    transactions: list[CanonicalTransaction], household: Household
+) -> dict[str, set[int]]:
+    """Who each description names, by transaction ID. Only for those that name anyone."""
+    patterns = [
+        (person, re.compile(rf"(?<!\w)(?:{'|'.join(r'\s+'.join(map(re.escape, n.split())) for n in names)})(?!\w)", re.I))
+        for person, names in household.names.items() if names
+    ]
+    found: dict[str, set[int]] = {}
+    if patterns:
+        for txn in transactions:
+            text = f"{txn.description_raw}\n{txn.description_normalized}"
+            if people := {person for person, pattern in patterns if pattern.search(text)}:
+                found[txn.transaction_id] = people
+    return found
+
+
+def _may_pair(
+    txn: CanonicalTransaction, other: CanonicalTransaction, mentioned: Mapping[str, set[int]], household: Household
+) -> bool:
+    """Say whether what `txn` is and whom it names allows a pair with `other`.
+
+    A name counts only towards that person's accounts and the shared ones.
+    """
+    own, owner = household.owners.get(txn.account_id), household.owners.get(other.account_id)
+    people = mentioned.get(txn.transaction_id, set())
+    if owner is None:
+        return _is_flagged(txn) or bool(people)
+    if owner in people:
+        return True
+    return _is_flagged(txn) and (owner == own or not people - {own})
+
+
+def _can_be_two_sides(
+    txn_a: CanonicalTransaction, txn_b: CanonicalTransaction, amount_tolerance: Decimal
+) -> bool:
+    return (
+        txn_a.account_id != txn_b.account_id
+        and txn_a.direction != txn_b.direction
+        and abs(abs(txn_a.amount) - abs(txn_b.amount)) <= amount_tolerance
+    )
+
+
 def _score_candidate_pair(
     txn_a: CanonicalTransaction,
     txn_b: CanonicalTransaction,
@@ -123,11 +201,7 @@ def _score_candidate_pair(
     amount_tolerance: Decimal,
 ) -> tuple[float, int] | None:
     """Return match score/date_diff for a valid pair, or None if hard filters fail."""
-    if txn_a.account_id == txn_b.account_id:
-        return None
-    if txn_a.direction == txn_b.direction:
-        return None
-    if abs(abs(txn_a.amount) - abs(txn_b.amount)) > amount_tolerance:
+    if not _can_be_two_sides(txn_a, txn_b, amount_tolerance):
         return None
 
     date_diff = abs((txn_a.transaction_date - txn_b.transaction_date).days)

@@ -1,8 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronRight } from "lucide-react";
+import ViewLink from "@/components/view-link";
 import { formatMonth } from "@/lib/date";
 
 type BreadcrumbProps = {
@@ -31,9 +31,9 @@ export default function DrilldownBreadcrumb({ year, month }: BreadcrumbProps) {
   return (
     <nav aria-label="Year and month" className="flex items-center gap-1 text-sm">
       {year ? (
-        <Link href={allYearsHref} className="text-muted-foreground hover:text-foreground transition-colors">
+        <ViewLink href={allYearsHref} className="text-muted-foreground hover:text-foreground transition-colors">
           All years
-        </Link>
+        </ViewLink>
       ) : (
         <span className="font-medium">All years</span>
       )}
@@ -42,9 +42,9 @@ export default function DrilldownBreadcrumb({ year, month }: BreadcrumbProps) {
         <>
           <ChevronRight className="size-3.5 text-muted-foreground" />
           {month ? (
-            <Link href={yearHref!} className="text-muted-foreground hover:text-foreground transition-colors">
+            <ViewLink href={yearHref!} className="text-muted-foreground hover:text-foreground transition-colors">
               {year}
-            </Link>
+            </ViewLink>
           ) : (
             <span className="font-medium">{year}</span>
           )}

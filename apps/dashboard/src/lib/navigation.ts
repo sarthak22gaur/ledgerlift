@@ -3,8 +3,8 @@ import { ArrowLeftRight, ChartNoAxesCombined, FileText, House, ListChecks, Setti
 export type Page = { label: string; href: string; /** Which of the review counts its tab shows. */ count?: keyof ReviewCounts };
 export type Section = Page & { icon: React.ComponentType<{ className?: string }>; pages?: Page[] };
 
-/** How many transactions each review page has. */
-export type ReviewCounts = { categorization: number; unresolved: number; transfers: number };
+/** How many transactions each review page has, and how many questions about transfers. */
+export type ReviewCounts = { categorization: number; unresolved: number; transfers: number; possibleTransfers: number };
 
 export const SECTIONS: Section[] = [
   { label: "Home", href: "/", icon: House },

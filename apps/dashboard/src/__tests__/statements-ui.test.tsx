@@ -12,7 +12,7 @@ import { StatementList } from "@/components/statements/statement-list";
 import type { Person } from "@/lib/people";
 import type { ImportItem, Question, Statement } from "@/lib/statements";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/statements", useSearchParams: () => new URLSearchParams() }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/statements", useRouter: () => ({ push: vi.fn() }), useSearchParams: () => new URLSearchParams() }));
 
 type Call = { method: string; path: string; body: unknown };
 
@@ -40,7 +40,7 @@ beforeEach(() => {
     }
     if (path === "/api/status") return Response.json({ refreshing: false, refreshes: 0, error: null, job: null, jobs: 0 });
     if (path === "/api/people") return Response.json(people);
-    if (path === "/api/filter-options") return Response.json({ institutions: [], categories: [], accounts: [], merchants: [] });
+    if (path === "/api/filter-options") return Response.json({ institutions: [], categories: [], accounts: [], merchants: [], isEmpty: true });
     return answer({ method: "GET", path, body: undefined });
   });
 });

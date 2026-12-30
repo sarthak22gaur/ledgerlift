@@ -36,7 +36,7 @@ from ledgerlift.server.requests import BadRequest, parse, receive_file
 from ledgerlift.server.settings import Settings, SettingsError
 from ledgerlift.server.ui import pages
 from ledgerlift.server.worker import Worker
-from ledgerlift.services import AlreadyCovered, NotPossible, imports, people, reads, rules, statements
+from ledgerlift.services import AlreadyCovered, NotPossible, imports, people, reads, rules, statements, transfers, views
 from ledgerlift.services.coverage import coverage_report
 from ledgerlift.services.filters import (
     first_values,
@@ -44,6 +44,7 @@ from ledgerlift.services.filters import (
     parse_monthly_filters,
     parse_page,
 )
+from ledgerlift.services.queries import Scope
 from ledgerlift.services.rule_files import KINDS, RuleFileError, UnclearKind, export_zip, import_upload
 from ledgerlift.services.rule_preview import RuleDraft, preview_rule, rule_text
 from ledgerlift.services.unresolved import count_unresolved, group_page, unresolved_csv, unresolved_groups
@@ -53,6 +54,7 @@ logger = logging.getLogger(__name__)
 
 Params = dict[str, str]
 Read = Callable[[sqlite3.Connection, Params], Any]
+ScopedRead = Callable[[sqlite3.Connection, Scope, Params], Any]
 
 
 # --- Reads ----------------------------------------------------------------------
@@ -62,25 +64,26 @@ def _sort_direction(params: Params) -> str:
     return "asc" if params.get("sortDir") == "asc" else "desc"
 
 
-def _overview(conn: sqlite3.Connection, params: Params) -> Any:
+def _overview(conn: sqlite3.Connection, scope: Scope, params: Params) -> Any:
     filters = parse_filters(params)
     return {
-        "metrics": reads.overview_metrics(conn, filters),
-        "cashflow": reads.cashflow_series(conn, filters),
-        "categories": reads.category_breakdown(conn, filters),
-        "merchants": reads.top_merchants(conn, filters),
-        "recentResult": reads.transactions(conn, filters, 1, 10),
-        "dateRange": reads.date_range(conn),
+        "metrics": reads.overview_metrics(conn, scope, filters),
+        "cashflow": reads.cashflow_series(conn, scope, filters),
+        "categories": reads.category_breakdown(conn, scope, filters),
+        "merchants": reads.top_merchants(conn, scope, filters),
+        "recentResult": reads.transactions(conn, scope, filters, 1, 10),
+        "dateRange": reads.date_range(conn, scope),
+        "byPerson": views.spending_by_person(conn, filters) if scope is None else [],
     }
 
 
-def _monthly(conn: sqlite3.Connection, params: Params) -> Any:
-    return reads.monthly_overview(conn, params.get("month"), parse_monthly_filters(params))
+def _monthly(conn: sqlite3.Connection, scope: Scope, params: Params) -> Any:
+    return reads.monthly_overview(conn, scope, params.get("month"), parse_monthly_filters(params))
 
 
-def _transactions(conn: sqlite3.Connection, params: Params) -> Any:
+def _transactions(conn: sqlite3.Connection, scope: Scope, params: Params) -> Any:
     return reads.transactions(
-        conn,
+        conn, scope,
         parse_filters(params),
         parse_page(params.get("page")),
         sort_by=params.get("sortBy", "transaction_date"),
@@ -88,9 +91,9 @@ def _transactions(conn: sqlite3.Connection, params: Params) -> Any:
     )
 
 
-def _merchants(conn: sqlite3.Connection, params: Params) -> Any:
+def _merchants(conn: sqlite3.Connection, scope: Scope, params: Params) -> Any:
     return reads.all_merchants(
-        conn,
+        conn, scope,
         parse_filters(params),
         parse_page(params.get("page")),
         sort_by=params.get("sortBy", "amount"),
@@ -98,7 +101,7 @@ def _merchants(conn: sqlite3.Connection, params: Params) -> Any:
     )
 
 
-def _calendar(conn: sqlite3.Connection, params: Params) -> Any:
+def _calendar(conn: sqlite3.Connection, scope: Scope, params: Params) -> Any:
     def valid(key: str, pattern: str) -> str | None:
         value = params.get(key, "")
         return value if re.fullmatch(pattern, value, re.ASCII) else None
@@ -109,32 +112,33 @@ def _calendar(conn: sqlite3.Connection, params: Params) -> Any:
     month = valid("month", r"0[1-9]|1[0-2]")
     day = valid("day", r"\d{4}-\d{2}-\d{2}")
     return {
-        "yearSeries": reads.calendar_year_series(conn, filters, metric),
-        "monthSeries": reads.calendar_month_series(conn, filters, metric, year) if year else None,
+        "yearSeries": reads.calendar_year_series(conn, scope, filters, metric),
+        "monthSeries": reads.calendar_month_series(conn, scope, filters, metric, year) if year else None,
         "yearHeatmap": (
-            reads.calendar_year_heatmap(conn, filters, metric, year) if year and not month else None
+            reads.calendar_year_heatmap(conn, scope, filters, metric, year) if year and not month else None
         ),
         "dayHeatmap": (
-            reads.calendar_day_heatmap(conn, filters, metric, year, month) if year and month else None
+            reads.calendar_day_heatmap(conn, scope, filters, metric, year, month) if year and month else None
         ),
         "dayTransactions": (
             reads.transactions(
-                conn, {**filters, "startDate": day, "endDate": day}, 1, 100, "transaction_date", "asc"
+                conn, scope, {**filters, "startDate": day, "endDate": day}, 1, 100, "transaction_date", "asc"
             )
             if day
             else None
         ),
-        "dowSeries": reads.day_of_week_series(conn, filters, metric),
-        "seasonSeries": reads.season_series(conn, filters, metric),
-        "moySeries": reads.month_of_year_series(conn, filters, metric),
+        "dowSeries": reads.day_of_week_series(conn, scope, filters, metric),
+        "seasonSeries": reads.season_series(conn, scope, filters, metric),
+        "moySeries": reads.month_of_year_series(conn, scope, filters, metric),
     }
 
 
-def _review_transfers(conn: sqlite3.Connection, params: Params) -> Any:
+def _review_transfers(conn: sqlite3.Connection, scope: Scope, params: Params) -> Any:
     filters = parse_filters(params)
     return {
-        "pairs": reads.transfer_pairs(conn, filters),
-        "unmatched": reads.transfer_candidates(conn, filters, parse_page(params.get("page"))),
+        "possible": transfers.possible_transfers(conn, scope),
+        "pairs": reads.transfer_pairs(conn, scope, filters),
+        "unmatched": reads.transfer_candidates(conn, scope, filters, parse_page(params.get("page"))),
     }
 
 
@@ -142,12 +146,13 @@ def _unresolved_kind(params: Params) -> str:
     return "merchants" if params.get("what") == "merchants" else "categories"
 
 
-def _review_counts(conn: sqlite3.Connection, params: Params) -> Any:
-    """How many transactions each review page has."""
+def _review_counts(conn: sqlite3.Connection, scope: Scope, params: Params) -> Any:
+    """How many transactions each review page has, and how many questions about transfers."""
     return {
-        "categorization": reads.categorization_review(conn, {}, 1, 1)["total"],
-        "unresolved": sum(group.count for group in unresolved_groups(conn, "categories")),
-        "transfers": reads.transfer_candidates(conn, {}, 1, 1)["total"],
+        "categorization": reads.categorization_review(conn, scope, {}, 1, 1)["total"],
+        "unresolved": sum(group.count for group in unresolved_groups(conn, scope, "categories")),
+        "transfers": reads.transfer_candidates(conn, scope, {}, 1, 1)["total"],
+        "possibleTransfers": len(transfers.possible_transfers(conn, scope)),
     }
 
 
@@ -169,29 +174,33 @@ def _impact(column: str, param: str, prefix: str = "") -> Read:
     return read
 
 
-# Paths are below /api.
-READS: dict[str, Read] = {
+# Paths are below /api. These are about the accounts of the view that `person` and `shared` name.
+VIEW_READS: dict[str, ScopedRead] = {
     "/overview": _overview,
     "/monthly": _monthly,
     "/transactions": _transactions,
-    "/categories": lambda conn, params: reads.category_breakdown(conn, parse_filters(params)),
+    "/categories": lambda conn, scope, params: reads.category_breakdown(conn, scope, parse_filters(params)),
     "/merchants": _merchants,
-    "/accounts": lambda conn, params: reads.account_summary(conn, parse_filters(params)),
+    "/accounts": lambda conn, scope, params: reads.account_summary(conn, scope, parse_filters(params)),
     "/calendar": _calendar,
-    "/review/categorization": lambda conn, params: reads.categorization_review(
-        conn, parse_filters(params), parse_page(params.get("page"))
+    "/review/categorization": lambda conn, scope, params: reads.categorization_review(
+        conn, scope, parse_filters(params), parse_page(params.get("page"))
     ),
-    "/review/unresolved": lambda conn, params: reads.unresolved_transactions(
-        conn, parse_filters(params), parse_page(params.get("page"))
+    "/review/unresolved": lambda conn, scope, params: reads.unresolved_transactions(
+        conn, scope, parse_filters(params), parse_page(params.get("page"))
     ),
-    "/review/unresolved/groups": lambda conn, params: group_page(
-        unresolved_groups(conn, _unresolved_kind(params)), parse_page(params.get("page"))
+    "/review/unresolved/groups": lambda conn, scope, params: group_page(
+        unresolved_groups(conn, scope, _unresolved_kind(params)), parse_page(params.get("page"))
     ),
     "/review/transfers": _review_transfers,
     "/review/counts": _review_counts,
-    "/filter-options": lambda conn, params: reads.filter_options(conn),
-    "/statements": lambda conn, params: statements.list_statements(conn),
-    "/coverage": lambda conn, params: coverage_report(conn),
+    "/filter-options": lambda conn, scope, params: reads.filter_options(conn, scope),
+    "/statements": lambda conn, scope, params: statements.list_statements(conn, scope),
+    "/coverage": lambda conn, scope, params: coverage_report(conn, scope),
+}
+
+# These are the same for the whole household.
+READS: dict[str, Read] = {
     "/people": lambda conn, params: people.list_people(conn),
     "/rules": _rules,
     "/rules/accounts": lambda conn, params: {
@@ -329,6 +338,10 @@ def _handle_not_possible(request: Request, exc: Exception) -> Response:
     return error_response(409, "not_possible", str(exc))
 
 
+def _handle_unknown_person(request: Request, exc: Exception) -> Response:
+    return error_response(404, "unknown_person", str(exc))
+
+
 def _handle_settings_error(request: Request, exc: Exception) -> Response:
     return error_response(500, "settings_unreadable", str(exc))
 
@@ -396,8 +409,9 @@ def import_routes(
     def count_uncategorized(request: Request) -> Response:
         """How many transactions of the files just imported have no category yet."""
         files = {item.id for item in inbox.items() if item.state == imports.IMPORTED}
+        view = views.parse_view(first_values(request.query_params.multi_items()))
         with closing(get_connection(paths.db)) as conn:
-            return JSONResponse({"count": count_unresolved(conn, files)})
+            return JSONResponse({"count": count_unresolved(conn, views.accounts_in(conn, view), files)})
 
     return [
         Route("/imports", get_items, methods=["GET"]),
@@ -557,17 +571,21 @@ Download = tuple[bytes, str, str]  # content, file name, media type
 
 
 def _export(conn: sqlite3.Connection, params: Params) -> Download:
+    view = views.parse_view(params)
+    scope, label = views.accounts_in(conn, view), views.file_label(conn, view)
     kind = "json" if params.get("format") == "json" else "csv"
     net = params.get("net") == "1"
-    name = f"ledgerlift-transactions{'-without-transfers' if net else ''}-{date.today().isoformat()}.{kind}"
+    parts = ["ledgerlift-transactions", label, "without-transfers" if net else "", date.today().isoformat()]
+    name = f"{'-'.join(filter(None, parts))}.{kind}"
     media_type = "application/json" if kind == "json" else "text/csv"
-    return pipeline.export_content(conn, kind, net), name, media_type
+    return pipeline.export_content(conn, scope, kind, net), name, media_type
 
 
 def _export_unresolved(conn: sqlite3.Connection, params: Params) -> Download:
-    what = _unresolved_kind(params)
-    name = "merchants-without-a-rule.csv" if what == "merchants" else "uncategorized.csv"
-    return unresolved_csv(unresolved_groups(conn, what)), f"ledgerlift-{name}", "text/csv"
+    what, view = _unresolved_kind(params), views.parse_view(params)
+    scope, label = views.accounts_in(conn, view), views.file_label(conn, view)
+    parts = ["ledgerlift", "merchants-without-a-rule" if what == "merchants" else "uncategorized", label]
+    return unresolved_csv(unresolved_groups(conn, scope, what)), f"{'-'.join(filter(None, parts))}.csv", "text/csv"
 
 
 def _export_rules(conn: sqlite3.Connection, params: Params) -> Download:
@@ -616,6 +634,14 @@ class OpenLedger:
                 return respond(conn, first_values(request.query_params.multi_items()))
 
         return endpoint
+
+    def _reading_view(self, read: ScopedRead) -> Callable:
+        """A view that nobody can have any more is an error. A bad filter doesn't change the view."""
+        def respond(conn: sqlite3.Connection, params: Params) -> Response:
+            scope = views.accounts_in(conn, views.parse_view(params))
+            return JSONResponse(read(conn, scope, params))
+
+        return self._reading(respond)
 
     def _change_rules(self, change: Callable[[sqlite3.Connection], Any]) -> Any:
         with self._write_lock, closing(get_connection(self.paths.db)) as conn:
@@ -676,6 +702,12 @@ class OpenLedger:
             return JSONResponse({"changes": [], "kinds": [{"id": kind, "label": KINDS[kind]} for kind in exc.kinds]})
         return JSONResponse({"changes": changes, "kinds": []})
 
+    async def _answer_transfers(self, request: Request) -> Response:
+        """Save what the user said about possible transfers, and match all transfers again."""
+        body = parse(transfers.TransferAnswers, await request.body())
+        await _run(self.worker, None, lambda conn: transfers.save_answers(conn, body))
+        return JSONResponse({})
+
     def _status(self, request: Request) -> Response:
         return JSONResponse({**self.worker.status(), "sample": self._sample})
 
@@ -686,6 +718,7 @@ class OpenLedger:
                 Route(path, self._reading(lambda conn, params, read=read: JSONResponse(read(conn, params))), methods=["GET"])
                 for path, read in READS.items()
             ),
+            *(Route(path, self._reading_view(read), methods=["GET"]) for path, read in VIEW_READS.items()),
         ]
         routes += [Route(path, self._downloading(download), methods=["GET"]) for path, download in DOWNLOADS.items()]
         for path, (key, model, save, delete) in RULE_CHANGES.items():
@@ -696,6 +729,7 @@ class OpenLedger:
         routes += import_routes(self.paths, self.worker, self._inbox, self._check_files)
         routes += statement_routes(self.paths, self.worker, self._inbox)
         routes += people_routes(self.worker, self._inbox)
+        routes.append(Route("/review/transfers/answers", self._answer_transfers, methods=["POST"]))
         return routes
 
 
@@ -785,6 +819,7 @@ def create_app(paths: Paths, port: int) -> Starlette:
             BadRequest: _handle_bad_request,
             RuleFileError: _handle_not_possible,
             NotPossible: _handle_not_possible,
+            views.UnknownPerson: _handle_unknown_person,
             SettingsError: _handle_settings_error,
             Exception: _handle_unexpected,
         },

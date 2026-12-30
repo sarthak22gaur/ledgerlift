@@ -1,13 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { ReplaceLedger } from "@/components/settings/replace-ledger";
 import { AddFiles } from "@/components/statements/add-files";
 import { ImportList } from "@/components/statements/import-list";
 import type { AccountsData } from "@/components/statements/accounts-editor";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import ViewLink from "@/components/view-link";
 import { postJson, useApi } from "@/lib/api";
 import type { AppInfo, Prepared } from "@/lib/app";
 import type { ImportItem } from "@/lib/statements";
@@ -46,7 +46,7 @@ function BringOver() {
       <h2 className="font-semibold">Used LedgerLift before?</h2>
       <p className="text-sm text-muted-foreground">
         Copy a ledger from another folder on this computer. The original stays as it is. If you have a backup file,{" "}
-        <Link href="/settings/backup" className="underline underline-offset-4 hover:text-foreground">restore it</Link> instead.
+        <ViewLink href="/settings/backup" className="underline underline-offset-4 hover:text-foreground">restore it</ViewLink> instead.
       </p>
       {open ? (
         <ReplaceLedger
@@ -79,6 +79,10 @@ export default function Welcome() {
       </div>
       <AddFiles kinds={kinds.map((kind) => kind.label)} />
       <ImportList />
+      <p className="text-center text-sm text-muted-foreground">
+        Tracking money for more than one person?{" "}
+        <ViewLink href="/settings/people" className="font-medium underline underline-offset-4 hover:text-foreground">Add people</ViewLink>
+      </p>
       {!adding && (
         <div className="grid items-start gap-4 sm:grid-cols-2">
           <TrySample />

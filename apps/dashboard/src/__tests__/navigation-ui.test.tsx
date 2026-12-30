@@ -106,7 +106,7 @@ describe("home", () => {
   }
   const none = {
     "/api/status": { refreshing: false, refreshes: 0, error: null, job: null, jobs: 0, sample: false },
-    "/api/filter-options": { institutions: [], accounts: [], categories: [], merchants: [] },
+    "/api/filter-options": { institutions: [], accounts: [], categories: [], merchants: [], isEmpty: true },
     "/api/imports": { items: [] },
     "/api/people": [{ id: 1, name: "Me", statement_names: [], accounts: 0 }],
     "/api/rules/accounts": { accounts: [], kinds: [] },

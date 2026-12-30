@@ -1,23 +1,28 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import DataPage from "@/components/layout/data-page";
 import { ErrorText, Panel } from "@/components/settings/panel";
 import { Button } from "@/components/ui/button";
 import { DownloadButton } from "@/components/ui/download-button";
+import ViewLink from "@/components/view-link";
 import { postJson, refetchAll, useIsSample, useRefreshStatus } from "@/lib/api";
 import type { AppInfo } from "@/lib/app";
+import { usePeople } from "@/lib/people";
 import { count } from "@/lib/statements";
+import { useView, viewAccounts, viewHref } from "@/lib/view";
 
 function Export() {
   const [net, setNet] = useState(true);
-  const href = (format: string) => `/api/export?format=${format}${net ? "&net=1" : ""}`;
+  const people = usePeople();
+  const view = useView();
+  const whose = view.person === null ? "" : ` in ${viewAccounts(people, view)}`;
+  const href = (format: string) => viewHref(`/api/export?format=${format}${net ? "&net=1" : ""}`, view);
   return (
-    <Panel title="Export transactions" description="Save all transactions as a file for a spreadsheet or another program.">
+    <Panel title="Export transactions" description={`Save all transactions${whose} as a file for a spreadsheet or another program.`}>
       <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
         <input type="checkbox" className="size-4 accent-primary" checked={net} onChange={(event) => setNet(event.target.checked)} />
-        Leave out transfers between my accounts
+        {view.person === null ? "Leave out transfers between my accounts" : `Leave out transfers between ${viewAccounts(people, view)}`}
       </label>
       <div className="flex flex-wrap gap-2">
         <DownloadButton path={href("csv")}>Export for spreadsheets (CSV)</DownloadButton>
@@ -92,7 +97,7 @@ function Files({ folder }: { folder: string }) {
         </div>
       </div>
       <p role="status" className="break-words text-sm text-muted-foreground">
-        {reading ?? notice}{found && <> <Link href="/statements" className="underline underline-offset-4 hover:text-foreground">Go to Statements</Link></>}
+        {reading ?? notice}{found && <> <ViewLink href="/statements" className="underline underline-offset-4 hover:text-foreground">Go to Statements</ViewLink></>}
       </p>
       <ErrorText>{error}</ErrorText>
     </Panel>

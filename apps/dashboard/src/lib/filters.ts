@@ -40,6 +40,7 @@ export function parseFilters(searchParams: URLSearchParams): FilterParams {
   str("search");
   bool("uncategorizedOnly");
   bool("transferCandidatesOnly");
+  bool("householdTransfersOnly");
 
   const result = filterSchema.safeParse(raw);
   return result.success ? result.data : {};
@@ -70,6 +71,8 @@ export function filtersToSearchParams(filters: FilterParams): URLSearchParams {
   if (filters.uncategorizedOnly) params.set("uncategorizedOnly", "true");
   if (filters.transferCandidatesOnly)
     params.set("transferCandidatesOnly", "true");
+  if (filters.householdTransfersOnly)
+    params.set("householdTransfersOnly", "true");
 
   return params;
 }
@@ -91,6 +94,7 @@ export function getActiveFilterCount(filters: FilterParams): number {
   if (filters.search) count++;
   if (filters.uncategorizedOnly) count++;
   if (filters.transferCandidatesOnly) count++;
+  if (filters.householdTransfersOnly) count++;
   return count;
 }
 

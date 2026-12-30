@@ -1,4 +1,8 @@
-"""SQL for every ledger view. Values are always bound, never put into the text."""
+"""SQL for every ledger view.
+
+Values are always bound, never put into the text. The only exception are the account IDs of a
+scope, which are numbers from the database.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,10 @@ from typing import Any
 from ledgerlift.services.filters import FilterParams
 
 Query = tuple[str, list[Any]]
+
+# The accounts that a query is about, or None for all. Everything else in the ledger doesn't exist
+# for it, except as the other side of a transfer. `views.accounts_in` makes it from a view.
+Scope = tuple[int, ...] | None
 
 # Two rules decide which rows count, and each metric needs the right one:
 #
@@ -60,7 +68,25 @@ _TRANSACTION_SORTS = {
 }
 
 
-def build_where(filters: FilterParams) -> Query:
+def _ids(scope: tuple[int, ...]) -> str:
+    return f"({', '.join(str(int(account_id)) for account_id in scope)})"
+
+
+def household_transfer(scope: Scope) -> str:
+    """The condition for one side of a transfer whose other side is outside the scope.
+
+    It depends on the scope alone. A filter must not turn a transfer between the scope's own
+    accounts into money sent to someone else.
+    """
+    if scope is None:
+        return "(1 = 0)"
+    return (
+        "(transfer_pair_id IN (SELECT transfer_pair_id FROM transactions "
+        f"WHERE transfer_pair_id IS NOT NULL AND account_id NOT IN {_ids(scope)}))"
+    )
+
+
+def build_where(scope: Scope, filters: FilterParams) -> Query:
     conditions: list[str] = []
     params: list[Any] = []
 
@@ -68,6 +94,9 @@ def build_where(filters: FilterParams) -> Query:
         conditions.append(condition)
         params.extend(values)
 
+    if scope is not None:
+        # The + keeps SQLite from looking up each row by the account, which is slower for large ones.
+        add(f"+account_id IN {_ids(scope)}")
     if filters.get("startDate"):
         add("transaction_date >= ?", filters["startDate"])
     if filters.get("endDate"):
@@ -100,6 +129,8 @@ def build_where(filters: FilterParams) -> Query:
         add("(category_normalized IS NULL OR category_normalized = 'Uncategorized')")
     if filters.get("transferCandidatesOnly"):
         add("(is_transfer_candidate = 1 OR is_internal_payment_candidate = 1)")
+    if filters.get("householdTransfersOnly"):
+        add(household_transfer(scope))
     return ("WHERE " + " AND ".join(conditions) if conditions else ""), params
 
 
@@ -111,26 +142,29 @@ def _page(page: int, page_size: int) -> list[int]:
     return [page_size, (page - 1) * page_size]
 
 
-def categorization_review_candidates(filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def categorization_review_candidates(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     return f"""SELECT * FROM transactions {clause or "WHERE 1 = 1"}
       AND category_normalized IS NOT NULL AND category_normalized != 'Uncategorized'
       AND {NOT_INTERNAL_FLOW}""", params
 
 
 def categorization_review_baseline(filters: FilterParams) -> Query:
-    scope: FilterParams = {k: filters[k] for k in ("institutions", "accounts") if k in filters}
-    clause, params = build_where(scope)
+    """What is usual comes from the whole household. Otherwise a transaction could need a check
+    in one view and not in another."""
+    accounts: FilterParams = {k: filters[k] for k in ("institutions", "accounts") if k in filters}
+    clause, params = build_where(None, accounts)
     return f"""SELECT transaction_id, amount, currency, direction, merchant_normalized, category_normalized
       FROM transactions {clause or "WHERE 1 = 1"}
       AND amount != 0 AND category_normalized IS NOT NULL AND category_normalized != 'Uncategorized'
       AND {NOT_INTERNAL_FLOW}""", params
 
 
-def overview_metrics(filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def overview_metrics(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, NOT_INTERNAL_FLOW)
     paired = _and(clause, "transfer_pair_id IS NOT NULL")
+    household = _and(clause, household_transfer(scope))
     return f"""
     WITH net AS (
       SELECT
@@ -157,14 +191,37 @@ def overview_metrics(filters: FilterParams) -> Query:
         {paired}
       ) transfer_legs
       WHERE rn = 1 AND pair_row_count >= 2
+    ),
+    household AS (
+      SELECT
+        COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0) AS "householdReceived",
+        COALESCE(SUM(CASE WHEN amount < 0 THEN ABS(amount) ELSE 0 END), 0) AS "householdSent"
+      FROM transactions
+      {household}
     )
-    SELECT net.*, transfers."transferPairCount", transfers."transferAmount"
-    FROM net, transfers
-  """, [*params, *params]
+    SELECT net.*, transfers."transferPairCount", transfers."transferAmount",
+      household."householdReceived", household."householdSent",
+      net."netCashflow" + household."householdReceived" - household."householdSent" AS "netAfterHousehold"
+    FROM net, transfers, household
+  """, [*params, *params, *params]
 
 
-def cashflow_series(filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def expenses_by_account(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
+    where = _and(clause, NOT_INTERNAL_FLOW)
+    return f"SELECT account_id, {_EXPENSES} AS expenses FROM transactions {where} GROUP BY account_id", params
+
+
+def other_sides(pair_ids: str) -> Query:
+    """Both sides of the pairs in a JSON list of IDs."""
+    return (
+        "SELECT transfer_pair_id, transaction_id, account_id FROM transactions "
+        "WHERE transfer_pair_id IN (SELECT value FROM json_each(?))"
+    ), [pair_ids]
+
+
+def cashflow_series(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, NOT_INTERNAL_FLOW)
     return f"""
     SELECT
@@ -180,8 +237,8 @@ def cashflow_series(filters: FilterParams) -> Query:
   """, params
 
 
-def category_breakdown(filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def category_breakdown(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, f"amount < 0 AND {NOT_DOUBLE_COUNTED}")
     return f"""
     WITH cats AS (
@@ -206,14 +263,14 @@ def category_breakdown(filters: FilterParams) -> Query:
   """, params
 
 
-def latest_transaction_date(filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def latest_transaction_date(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     return f"""SELECT MAX(transaction_date) AS "latestDate", COUNT(*) AS "importedCount" FROM transactions {clause}""", params
 
 
-def monthly_spending(filters: FilterParams) -> Query:
+def monthly_spending(scope: Scope, filters: FilterParams) -> Query:
     """Report how many rows exist even when none of them is spending."""
-    clause, params = build_where(filters)
+    clause, params = build_where(scope, filters)
     return f"""
       WITH scoped AS (SELECT * FROM transactions {clause}),
       coverage AS (
@@ -232,8 +289,8 @@ def monthly_spending(filters: FilterParams) -> Query:
     """, params
 
 
-def top_merchants(filters: FilterParams, limit: int = 10) -> Query:
-    clause, params = build_where(filters)
+def top_merchants(scope: Scope, filters: FilterParams, limit: int = 10) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, _MERCHANT_SPENDING)
     return f"""
     SELECT
@@ -250,9 +307,9 @@ def top_merchants(filters: FilterParams, limit: int = 10) -> Query:
 
 
 def all_merchants(
-    filters: FilterParams, page: int, page_size: int, sort_by: str, sort_dir: str
+    scope: Scope, filters: FilterParams, page: int, page_size: int, sort_by: str, sort_dir: str
 ) -> Query:
-    clause, params = build_where(filters)
+    clause, params = build_where(scope, filters)
     where = _and(clause, _MERCHANT_SPENDING)
     sort = sort_by if sort_by in _MERCHANT_SORTS else "amount"
     direction = "ASC" if sort_dir == "asc" else "DESC"
@@ -270,8 +327,8 @@ def all_merchants(
   """, [*params, *_page(page, page_size)]
 
 
-def all_merchants_count(filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def all_merchants_count(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, _MERCHANT_SPENDING)
     return f"""
     SELECT COUNT(DISTINCT merchant_normalized) AS total
@@ -281,9 +338,9 @@ def all_merchants_count(filters: FilterParams) -> Query:
 
 
 def transactions(
-    filters: FilterParams, page: int, page_size: int, sort_by: str, sort_dir: str
+    scope: Scope, filters: FilterParams, page: int, page_size: int, sort_by: str, sort_dir: str
 ) -> Query:
-    clause, params = build_where(filters)
+    clause, params = build_where(scope, filters)
     sort = _TRANSACTION_SORTS.get(sort_by, "transaction_date")
     direction = "ASC" if sort_dir == "asc" else "DESC"
     return f"""
@@ -294,8 +351,8 @@ def transactions(
   """, [*params, *_page(page, page_size)]
 
 
-def transactions_count(filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def transactions_count(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     return f"""SELECT COUNT(*) AS total FROM transactions {clause}""", params
 
 
@@ -303,8 +360,8 @@ def transaction_by_id(transaction_id: str) -> Query:
     return "SELECT * FROM transactions WHERE transaction_id = ?", [transaction_id]
 
 
-def category_detail(category: str, filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def category_detail(scope: Scope, category: str, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, "category_normalized = ?")
     return f"""
     SELECT * FROM transactions
@@ -313,8 +370,8 @@ def category_detail(category: str, filters: FilterParams) -> Query:
   """, [*params, category]
 
 
-def merchant_detail(merchant: str, filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def merchant_detail(scope: Scope, merchant: str, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, "merchant_normalized = ?")
     return f"""
     SELECT * FROM transactions
@@ -323,8 +380,8 @@ def merchant_detail(merchant: str, filters: FilterParams) -> Query:
   """, [*params, merchant]
 
 
-def unresolved_transactions(filters: FilterParams) -> Query:
-    clause, params = build_where({**filters, "uncategorizedOnly": True})
+def unresolved_transactions(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, {**filters, "uncategorizedOnly": True})
     return f"""
     SELECT * FROM transactions
     {clause}
@@ -332,9 +389,9 @@ def unresolved_transactions(filters: FilterParams) -> Query:
   """, params
 
 
-def transfer_candidates(filters: FilterParams) -> Query:
+def transfer_candidates(scope: Scope, filters: FilterParams) -> Query:
     """Candidates that already have a pair need no review."""
-    clause, params = build_where({**filters, "transferCandidatesOnly": True})
+    clause, params = build_where(scope, {**filters, "transferCandidatesOnly": True})
     where = f"{clause} AND transfer_pair_id IS NULL"
     return f"""
     SELECT * FROM transactions
@@ -343,8 +400,8 @@ def transfer_candidates(filters: FilterParams) -> Query:
   """, params
 
 
-def transfer_pairs(filters: FilterParams) -> Query:
-    clause, params = build_where(filters)
+def transfer_pairs(scope: Scope, filters: FilterParams) -> Query:
+    clause, params = build_where(scope, filters)
     where = f"{clause} AND" if clause else "WHERE"
     return f"""
     WITH paired AS (
@@ -411,8 +468,8 @@ def _metric_value(metric: str) -> str:
     return f"COALESCE({_EXPENSES}, 0)"
 
 
-def calendar_year_series(filters: FilterParams, metric: str) -> Query:
-    clause, params = build_where(filters)
+def calendar_year_series(scope: Scope, filters: FilterParams, metric: str) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, NOT_INTERNAL_FLOW)
     value = _metric_value(metric)
     return f"""
@@ -426,8 +483,8 @@ def calendar_year_series(filters: FilterParams, metric: str) -> Query:
   """, params
 
 
-def calendar_month_series(filters: FilterParams, metric: str, year: str) -> Query:
-    clause, params = build_where(filters)
+def calendar_month_series(scope: Scope, filters: FilterParams, metric: str, year: str) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, f"{NOT_INTERNAL_FLOW} AND strftime('%Y', transaction_date) = ?")
     value = _metric_value(metric)
     return f"""
@@ -441,8 +498,8 @@ def calendar_month_series(filters: FilterParams, metric: str, year: str) -> Quer
   """, [*params, year]
 
 
-def calendar_year_heatmap(filters: FilterParams, metric: str, year: str) -> Query:
-    clause, params = build_where(filters)
+def calendar_year_heatmap(scope: Scope, filters: FilterParams, metric: str, year: str) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, f"{NOT_INTERNAL_FLOW} AND strftime('%Y', transaction_date) = ?")
     value = _metric_value(metric)
     return f"""
@@ -457,8 +514,8 @@ def calendar_year_heatmap(filters: FilterParams, metric: str, year: str) -> Quer
   """, [*params, year]
 
 
-def calendar_day_heatmap(filters: FilterParams, metric: str, year: str, month: str) -> Query:
-    clause, params = build_where(filters)
+def calendar_day_heatmap(scope: Scope, filters: FilterParams, metric: str, year: str, month: str) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, f"{NOT_INTERNAL_FLOW} AND strftime('%Y-%m', transaction_date) = ?")
     value = _metric_value(metric)
     return f"""
@@ -473,8 +530,8 @@ def calendar_day_heatmap(filters: FilterParams, metric: str, year: str, month: s
   """, [*params, f"{year}-{month}"]
 
 
-def day_of_week_series(filters: FilterParams, metric: str) -> Query:
-    clause, params = build_where(filters)
+def day_of_week_series(scope: Scope, filters: FilterParams, metric: str) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, NOT_INTERNAL_FLOW)
     value = _metric_value(metric)
     return f"""
@@ -499,8 +556,8 @@ _SEASON = """CASE strftime('%m', transaction_date)
   END"""
 
 
-def season_series(filters: FilterParams, metric: str) -> Query:
-    clause, params = build_where(filters)
+def season_series(scope: Scope, filters: FilterParams, metric: str) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, NOT_INTERNAL_FLOW)
     value = _metric_value(metric)
     return f"""
@@ -515,8 +572,8 @@ def season_series(filters: FilterParams, metric: str) -> Query:
   """, params
 
 
-def month_of_year_series(filters: FilterParams, metric: str) -> Query:
-    clause, params = build_where(filters)
+def month_of_year_series(scope: Scope, filters: FilterParams, metric: str) -> Query:
+    clause, params = build_where(scope, filters)
     where = _and(clause, NOT_INTERNAL_FLOW)
     value = _metric_value(metric)
     return f"""
@@ -531,12 +588,12 @@ def month_of_year_series(filters: FilterParams, metric: str) -> Query:
   """, params
 
 
-def account_summary(filters: FilterParams) -> Query:
+def account_summary(scope: Scope, filters: FilterParams) -> Query:
     """Summarize each account that has transactions.
 
     On a card, payments from the bank are neither income nor spending, matched or not.
     """
-    clause, params = build_where(filters)
+    clause, params = build_where(scope, filters)
     return f"""
     SELECT
       account_id,

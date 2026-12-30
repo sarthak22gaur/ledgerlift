@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { accountName, formatInstitution } from "@/lib/display-names";
 import { monthlyUrl, parseMonth, shiftMonth } from "@/lib/monthly";
+import { useView, viewHref } from "@/lib/view";
 import type { FilterParams, NamedAccount } from "@/server/data/types";
 
 type MonthlyControlsProps = {
@@ -25,9 +26,10 @@ type MonthlyControlsProps = {
 
 export default function MonthlyControls({ month, filters, institutions, accounts }: MonthlyControlsProps) {
   const router = useRouter();
+  const view = useView();
   const [pending, startTransition] = useTransition();
   function navigate(nextMonth: string, nextFilters = filters) {
-    startTransition(() => router.push(monthlyUrl(nextMonth, nextFilters)));
+    startTransition(() => router.push(viewHref(monthlyUrl(nextMonth, nextFilters), view)));
   }
 
   return (

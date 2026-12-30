@@ -26,6 +26,7 @@ from ledgerlift.accounts import (
     find_account,
     learn_numbers,
     list_people,
+    only_person,
     suggest_display_name,
 )
 from ledgerlift.detection import Detected, covered_by, detect, find_accounts, is_covered
@@ -71,6 +72,7 @@ class Item:
     detected: Detected | None = None
     owner: Owner | None = None  # whose file it is, if the user said so when adding it
     account: int | None = None  # chosen by the user
+    suggested: bool = False  # the account was only suggested, while there was one person
     answers: dict[str, str] = field(default_factory=dict)
     import_anyway: bool = False
     changed: bool = False  # the result did, since the user looked at it
@@ -122,6 +124,12 @@ def check_first_bytes(name: str, start: bytes) -> None:
         raise NotPossible("This file is named .pdf but isn't a PDF.")
     if suffix == ".csv" and (b"\x00" in start or start.startswith((b"%PDF-", b"PK\x03\x04"))):
         raise NotPossible("This file is named .csv but isn't a CSV.")
+
+
+def _folder(relative_path: str | None) -> str | None:
+    """The bank and account folder of a path below raw/, such as chase/credit-2."""
+    parts = (relative_path or "").split("/")
+    return "/".join(parts[:2]) if len(parts) > 2 else None
 
 
 # --- Descriptions for the page --------------------------------------------------
@@ -382,11 +390,14 @@ class Inbox:
             "numbers": list(detected.numbers),
             "transactions": len(any_read.parsed.raw_transactions),
         }
+        chosen = find_account(conn, item.account) if item.account is not None else None
+        if item.suggested and only_person(conn) is None:
+            chosen = None  # it can be someone else's since
         if saved is not None:
             account = find_account(conn, known["account_id"])
-        elif chosen := item.account is not None and find_account(conn, item.account):
+        elif chosen is not None:
             account = chosen
-        elif account is None and known is not None:
+        elif account is None and known is not None and owner is None:
             account = find_account(conn, known["account_id"])
         elif found.by_number and owner is not None and owner.id != account.owner_id and len(list_people(conn)) > 1:
             # The user said it is someone else's, so they should know why it goes here.
@@ -396,7 +407,7 @@ class Inbox:
             return NEEDS_ACCOUNT, details | {"owner_known": owner is not None}
         if is_new:
             [kind] = detected.reads
-            account = create_account(conn, found.new_for.id, kind, None, detected.numbers)
+            account = create_account(conn, found.new_for.id, kind, None, detected.numbers, _folder(relative_path))
         kind = account.statement_type
         if kind not in detected.reads:
             return NEEDS_ACCOUNT, details
@@ -409,7 +420,9 @@ class Inbox:
             if is_covered(conn, item.id, account.id, covered_by(read, detected.numbers)):
                 return OVERLAP, details
 
-        details["new_numbers"] = [] if is_new else learn_numbers(conn, account.id, detected.numbers)
+        details["new_numbers"] = [] if is_new else learn_numbers(
+            conn, account.id, detected.numbers, chosen=chosen is not None
+        )
         year = meta.statement_end_date.year
         relative_path = relative_path or f"{account.slug}/{year}/{item.name}"
         conn.execute(
@@ -468,20 +481,24 @@ class Inbox:
                     if other is not item and other.details.get("account", {}).get("is_new"):
                         [other_kind] = other.detected.reads
                         other.account = create_account(
-                            conn, other.details["account"]["ownerId"], other_kind, None, other.detected.numbers
+                            conn, other.details["account"]["ownerId"], other_kind, None, other.detected.numbers,
+                            _folder(self._place(conn, other)),
                         ).id
-                account = create_account(conn, owner_id, kind, name, item.detected.numbers).id
+                        other.suggested = only_person(conn) is not None
+                account = create_account(
+                    conn, owner_id, kind, name, item.detected.numbers, _folder(self._place(conn, item))
+                ).id
         if account is not None:
             found = find_account(conn, account)
             if found is None or item.detected is None or found.statement_type not in item.detected.reads:
                 raise NotPossible("This file doesn't belong to that kind of account.")
-            item.account, item.answers, item.import_anyway = account, {}, False
+            item.account, item.suggested, item.answers, item.import_anyway = account, False, {}, False
             for other in self.items():
                 # A file with another number is about another card, so that has its own answer.
                 if other.id in same_for and other.state == NEEDS_ACCOUNT and (
                     (other.kinds, other.detected.numbers) == (item.kinds, item.detected.numbers)
                 ):
-                    other.account = account
+                    other.account, other.suggested = account, False
         item.answers.update(answers or {})
         item.changed = False
         if import_anyway is not None:

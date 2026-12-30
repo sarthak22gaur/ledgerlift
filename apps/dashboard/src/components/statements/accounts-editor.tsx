@@ -15,6 +15,7 @@ import { formatDate } from "@/lib/date";
 import { groupByOwner, usePeople, type Owner } from "@/lib/people";
 import type { Account, AccountEntry } from "@/lib/schemas";
 import { count } from "@/lib/statements";
+import { isInView, useView } from "@/lib/view";
 
 export type AccountsData = { accounts: Account[]; kinds: { id: string; label: string }[] };
 
@@ -191,13 +192,15 @@ function OwnedAccounts({ accounts, kinds }: AccountsData) {
 
 export function AccountsEditor({ accounts, kinds }: AccountsData) {
   const several = usePeople().length > 1;
+  const view = useView();
+  const shown = accounts.filter((account) => isInView(account.ownerId, view));
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">Accounts are added when you import their first statement.</p>
         <AccountDialog kinds={kinds} trigger={<Button><Plus className="size-4" />New account</Button>} />
       </div>
-      {several ? <OwnedAccounts accounts={accounts} kinds={kinds} /> : (
+      {several ? <OwnedAccounts accounts={shown} kinds={kinds} /> : (
         <div className="overflow-x-auto rounded-lg border">
           <Table>
             <TableHeader className="bg-muted/40">

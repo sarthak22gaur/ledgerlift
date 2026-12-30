@@ -1,7 +1,6 @@
 "use client";
 
 import { useRef, useState } from "react";
-import Link from "next/link";
 import { mutate } from "swr";
 import { LoaderCircle } from "lucide-react";
 import { AccountChoice } from "@/components/statements/account-choice";
@@ -9,11 +8,13 @@ import { Balance } from "@/components/statements/balance";
 import { PurchaseList, Questions } from "@/components/statements/questions";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { postJson, request, useApi, useRefreshStatus } from "@/lib/api";
+import ViewLink from "@/components/view-link";
+import { postJson, request, useApi, useRefreshStatus, useViewApi } from "@/lib/api";
 import { formatDate, formatDateRange } from "@/lib/date";
 import { ownerName, usePeople } from "@/lib/people";
 import { count, countsText, progressText, sameQuestion, transactionsUrl, type ImportItem, type ImportState } from "@/lib/statements";
 import { cn } from "@/lib/utils";
+import { EVERYONE, isInView, useView } from "@/lib/view";
 
 type Listing = { items: ImportItem[] };
 
@@ -44,6 +45,7 @@ type RowProps = {
 };
 
 function ImportRow({ item, same, busy, current, onChange, onRemove, onImport }: RowProps) {
+  const view = useView();
   const [choosing, setChoosing] = useState(false);
   const people = usePeople();
   const { state, account, counts, period } = item;
@@ -164,9 +166,9 @@ function ImportRow({ item, same, busy, current, onChange, onRemove, onImport }: 
           )}
           {(state === "unreadable" || state === "kept_previous") && again}
           {state === "imported" && (
-            <Link href={transactionsUrl(account!, period)} className={cn(buttonVariants({ variant: "outline" }))}>
+            <ViewLink href={transactionsUrl(account!, period)} view={isInView(account!.ownerId, view) ? view : EVERYONE} className={cn(buttonVariants({ variant: "outline" }))}>
               View<span className="sr-only"> transactions from {item.name}</span>
-            </Link>
+            </ViewLink>
           )}
           {changeAccount}
           {state !== "overlap" && remove([...FINISHED, "kept_previous"].includes(state) ? "Dismiss" : "Remove")}
@@ -178,7 +180,7 @@ function ImportRow({ item, same, busy, current, onChange, onRemove, onImport }: 
 
 /** What an import did, and what to do next. */
 function Results({ items }: { items: ImportItem[] }) {
-  const uncategorized = useApi<{ count: number }>("/api/imports/uncategorized").data?.count ?? 0;
+  const uncategorized = useViewApi<{ count: number }>("/api/imports/uncategorized").data?.count ?? 0;
   const added = items.reduce((sum, item) => sum + (item.counts?.new ?? item.transactions ?? 0), 0);
   const balances = (matches: boolean | null) => items.filter((item) => item.balance?.matches === matches).length;
   const [matching, wrong, unknown] = [balances(true), balances(false), balances(null)];
@@ -191,13 +193,13 @@ function Results({ items }: { items: ImportItem[] }) {
         {unknown > 0 && <li>{count(unknown, "statement")}: the balances can&apos;t be checked.</li>}
         <li>
           {uncategorized > 0
-            ? <>{count(uncategorized, "new transaction")} {uncategorized === 1 ? "has" : "have"} no category yet. <Link href="/review/unresolved" className="underline underline-offset-4">Review {uncategorized === 1 ? "it" : "them"}</Link></>
+            ? <>{count(uncategorized, "new transaction")} {uncategorized === 1 ? "has" : "have"} no category yet. <ViewLink href="/review/unresolved" className="underline underline-offset-4">Review {uncategorized === 1 ? "it" : "them"}</ViewLink></>
             : "Every new transaction has a category."}
         </li>
       </ul>
       <div className="flex flex-wrap gap-2">
-        <Link href="/monthly" className={buttonVariants()}>See your spending</Link>
-        <Link href="/review/categorization" className={buttonVariants({ variant: "outline" })}>Check the categories</Link>
+        <ViewLink href="/monthly" className={buttonVariants()}>See your spending</ViewLink>
+        <ViewLink href="/review/categorization" className={buttonVariants({ variant: "outline" })}>Check the categories</ViewLink>
       </div>
     </div>
   );

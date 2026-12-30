@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
+import ViewLink from "@/components/view-link";
 import { useReviewCounts } from "@/lib/api";
 import { locate } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
@@ -18,7 +18,7 @@ export default function SectionTabs() {
           const count = page.count && counts?.[page.count];
           return (
             <li key={page.href}>
-              <Link
+              <ViewLink
                 href={page.href}
                 aria-current={page === current ? "page" : undefined}
                 className={cn(
@@ -28,7 +28,7 @@ export default function SectionTabs() {
               >
                 {page.label}
                 {!!count && <span className="ml-1.5 text-xs font-normal tabular-nums text-muted-foreground">{count.toLocaleString("en-US")}</span>}
-              </Link>
+              </ViewLink>
             </li>
           );
         })}

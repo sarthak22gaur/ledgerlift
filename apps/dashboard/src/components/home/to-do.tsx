@@ -1,11 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { useApi, useReviewCounts } from "@/lib/api";
+import ViewLink from "@/components/view-link";
+import { useReviewCounts, useViewApi } from "@/lib/api";
 import { monthRanges } from "@/lib/months";
 import { groupByOwner, usePeople } from "@/lib/people";
+import { useView } from "@/lib/view";
 import { count, type Coverage, type Statement } from "@/lib/statements";
 
 const SHOWN_RANGES = 3;
@@ -18,9 +19,10 @@ function Loading() {
 
 /** Statements that the bank should have by now. */
 export function WhatsMissing() {
-  const { data, error } = useApi<Coverage[]>("/api/coverage");
+  const { data, error } = useViewApi<Coverage[]>("/api/coverage");
   const people = usePeople();
-  const several = people.length > 1;
+  const everyone = useView().person === null;
+  const several = people.length > 1 && everyone;
   const incomplete = (data ?? []).filter((coverage) => coverage.missing_months.length > 0);
   const owners = (coverages: Coverage[]) => groupByOwner(people, coverages, ({ account }) => account.ownerId);
   const missing = several ? owners(incomplete).flatMap((group) => group.items) : incomplete;
@@ -62,7 +64,7 @@ export function WhatsMissing() {
               </details>
             )}
             <p className="text-xs text-muted-foreground">
-              Closed one of these? Set its closing date under <Link href="/accounts" className={link}>Accounts</Link>.
+              Closed one of these? Set its closing date under <ViewLink href="/accounts" className={link}>Accounts</ViewLink>.
             </p>
           </>
         )}
@@ -73,9 +75,10 @@ export function WhatsMissing() {
 
 /** Everything that may make the numbers wrong, with where to settle it. */
 export function NeedsAttention() {
-  const statements = useApi<Statement[]>("/api/statements");
+  const statements = useViewApi<Statement[]>("/api/statements");
   const counts = useReviewCounts();
   const files = statements.data ?? [];
+  const possible = counts?.possibleTransfers ?? 0;
   const number = (test: (statement: Statement) => boolean) => files.filter(test).length;
   const unreadable = number((statement) => !!statement.parse_error);
   const unbalanced = number((statement) => statement.balance_check?.matches === false);
@@ -84,6 +87,7 @@ export function NeedsAttention() {
     { n: unreadable, text: `${count(unreadable, "statement")} couldn't be read`, href: "/statements?show=problems" },
     { n: unbalanced, text: `${count(unbalanced, "statement")} where the balances don't add up`, href: "/statements?show=problems" },
     { n: counts?.unresolved ?? 0, text: `${count(counts?.unresolved ?? 0, "transaction")} without a category`, href: "/review/unresolved" },
+    { n: possible, text: `${count(possible, "possible transfer")} between you to confirm`, href: "/review/transfers" },
   ].filter((item) => item.n > 0);
 
   return (
@@ -96,9 +100,9 @@ export function NeedsAttention() {
           <ul className="-mx-2 space-y-0.5">
             {items.map((item) => (
               <li key={item.text}>
-                <Link href={item.href} className="flex items-center justify-between gap-3 rounded-md px-2 py-1 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
+                <ViewLink href={item.href} className="flex items-center justify-between gap-3 rounded-md px-2 py-1 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
                   {item.text}<ArrowRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                </Link>
+                </ViewLink>
               </li>
             ))}
           </ul>

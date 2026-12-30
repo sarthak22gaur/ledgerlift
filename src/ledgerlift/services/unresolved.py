@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ledgerlift.exporters import as_text_cell
+from ledgerlift.services.queries import Scope
 from ledgerlift.services.rule_preview import rule_text
 from ledgerlift.store import list_transactions
 
@@ -32,8 +33,12 @@ def _is_unresolved(row: sqlite3.Row, what: str) -> bool:
     return not row["category_rule_id"] or row["category_normalized"] == "Uncategorized"
 
 
-def unresolved_groups(conn: sqlite3.Connection, what: str) -> list[UnresolvedGroup]:
-    """Group unresolved "merchants" or "categories" by description, most frequent first."""
+def unresolved_groups(conn: sqlite3.Connection, scope: Scope, what: str) -> list[UnresolvedGroup]:
+    """Group unresolved "merchants" or "categories" by description, most frequent first.
+
+    Counts and amounts are those of the scope. How to match a group comes from every account,
+    because a rule applies to all of them.
+    """
     counts: Counter[str] = Counter()
     spend: Counter[str] = Counter()
     rows: dict[str, list[sqlite3.Row]] = defaultdict(list)
@@ -41,9 +46,10 @@ def unresolved_groups(conn: sqlite3.Connection, what: str) -> list[UnresolvedGro
         if not _is_unresolved(row, what):
             continue
         key = (what == "merchants" and row["merchant_normalized"]) or row["description_normalized"]
-        counts[key] += 1
-        spend[key] += abs(row["amount"])
         rows[key].append(row)
+        if scope is None or row["account_id"] in scope:
+            counts[key] += 1
+            spend[key] += abs(row["amount"])
     return [
         UnresolvedGroup(key, count, spend[key], rows[key][-1]["merchant_normalized"], *_ways_to_match(rows[key]))
         for key, count in counts.most_common()
@@ -59,10 +65,13 @@ def _ways_to_match(rows: list[sqlite3.Row]) -> tuple[str | None, str]:
     return rule_text({row["description_normalized"] for row in rows}), exact
 
 
-def count_unresolved(conn: sqlite3.Connection, files: set[str]) -> int:
+def count_unresolved(conn: sqlite3.Connection, scope: Scope, files: set[str]) -> int:
     """How many transactions of some source files have no category."""
     return sum(
-        row["source_file_hash"] in files and _is_unresolved(row, "categories") for row in list_transactions(conn)
+        row["source_file_hash"] in files
+        and (scope is None or row["account_id"] in scope)
+        and _is_unresolved(row, "categories")
+        for row in list_transactions(conn)
     )
 
 

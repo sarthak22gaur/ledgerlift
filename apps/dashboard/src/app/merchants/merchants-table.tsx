@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { cn } from "@/lib/utils";
 import {
@@ -13,6 +12,7 @@ import {
 } from "@/components/ui/table";
 import CategoryBadge from "@/components/ui/category-badge";
 import Pagination from "@/components/ui/pagination";
+import ViewLink from "@/components/view-link";
 import { ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 import { formatCurrency } from "@/lib/currency";
 import type { MerchantSummary } from "@/server/data/types";
@@ -87,7 +87,7 @@ export default function MerchantsTable({
           <TableRow>
             {columns.map((col) => (
               <TableHead key={col.key} className={cn(col.width, col.align === "right" && "text-right", col.key === "category" && "hidden sm:table-cell")}>
-                <Link
+                <ViewLink
                   href={sortHref(col.key)}
                   className={cn(
                     "inline-flex items-center gap-1 hover:text-foreground transition-colors",
@@ -96,7 +96,7 @@ export default function MerchantsTable({
                 >
                   {col.label}
                   <SortIcon column={col.key} />
-                </Link>
+                </ViewLink>
               </TableHead>
             ))}
           </TableRow>

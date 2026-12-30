@@ -11,13 +11,13 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 from ledgerlift import migrations, pipeline, store
-from ledgerlift.accounts import account_of_folder
+from ledgerlift.accounts import SHARED, account_of_folder, save_entries, save_people
 from ledgerlift.paths import HOME_ENV_VAR, Paths, resolve_paths
 
 _CREATED_AT = "2020-01-01T00:00:00+00:00"
@@ -35,6 +35,7 @@ CHECKING = Account("chase", "checking", "checking")
 CHASE_CARD = Account("chase", "credit", "credit")
 AMEX_CARD = Account("amex", "credit", "credit")
 CASH = Account("wealthfront", "cash", "cash")
+BANK = Account("sofi", "bank", "checking")
 
 
 @dataclass
@@ -273,17 +274,62 @@ def sample_paths(paths: Paths) -> Paths:
     return resolve_paths({HOME_ENV_VAR: str(paths.settings.parent / "demo")})
 
 
+_PEOPLE = [{"name": "Alex", "statement_names": ["Alex Morgan"]}, {"name": "Sam", "statement_names": ["Sam Rivera"]}]
+_OWNERS = {CHECKING: "Alex", CHASE_CARD: "Alex", BANK: "Sam", AMEX_CARD: "Sam", CASH: SHARED}
+
+
+def _shared_finances(start: date, months: int) -> list[Entry]:
+    """The same everyday finances for two people. Both pay into a shared account, which pays the bills."""
+    entries = []
+    for entry in household(start, months):
+        month = (entry.day.year - start.year) * 12 + entry.day.month - start.month
+        if entry.merchant in ("Oakwood Apartments", "Bright Electric"):
+            entry = replace(entry, account=CASH)
+        elif entry.merchant == "Wealthfront" and entry.transfer:
+            entry = replace(entry, amount=1100.0 if entry.amount > 0 else -1100.0)
+        elif entry.account == CHECKING and entry.description.startswith("AMEX") and month != months - 2:
+            entry = replace(entry, account=BANK)  # once, Alex pays Sam's card
+        entries.append(entry)
+
+    for offset in range(months):
+        year, month = divmod(start.year * 12 + start.month - 1 + offset, 12)
+        for day in (1, 15):
+            entries.append(Entry(
+                BANK, date(year, month + 1, day), 2100.0, "HARBOR CLINIC PAYROLL", "Harbor Clinic", "Income",
+                "Salary", type="deposit",
+            ))
+        for side, amount in ((BANK, -1000.0), (CASH, 1000.0)):
+            entries.append(Entry(
+                side, date(year, month + 1, 17), amount, "TRANSFER TO WEALTHFRONT CASH", "Wealthfront", "Transfers",
+                "Bank Transfer", type="transfer", transfer=True,
+            ))
+    # The last month has a payment that names the other person, and one that only the user can explain.
+    for side, day, amount, description in (
+        (CHECKING, 12, -150.0, "ZELLE PAYMENT TO SAM RIVERA"),
+        (BANK, 12, 150.0, "ZELLE PAYMENT FROM ALEX MORGAN"),
+        (BANK, 20, -64.5, "VENMO PAYMENT 1038"),
+        (CHECKING, 21, 64.5, "VENMO CASHOUT"),
+    ):
+        entries.append(Entry(side, date(year, month + 1, day), amount, description, type="ach"))
+    return entries
+
+
 def create_sample(paths: Paths, today: date | None = None) -> Paths:
-    """Make a new sample ledger: a year of one household's finances, up to last month."""
+    """Make a new sample ledger: a year of two people's finances, up to last month."""
     sample = sample_paths(paths)
     for suffix in ("", "-wal", "-shm"):  # a crash can leave the last one behind
         sample.db.with_name(sample.db.name + suffix).unlink(missing_ok=True)
     sample.db.parent.mkdir(parents=True, exist_ok=True)
     first = (today or date.today()).replace(day=1)
-    build_ledger(sample.db, household(date(first.year - 1, first.month, 1), 12))
+    build_ledger(sample.db, _shared_finances(date(first.year - 1, first.month, 1), 12))
     store.init_db(paths=sample)
     with closing(store.get_connection(sample.db)) as conn:
         with conn:
+            conn.execute("UPDATE people SET name = ?", (_PEOPLE[0]["name"],))  # the one every ledger starts with
+            save_people(conn, _PEOPLE)
+            save_entries(conn, [
+                {"account": f"{account.institution}/{account.name}", "owner": owner} for account, owner in _OWNERS.items()
+            ])
             _insert(conn, "merchant_rules", [
                 {
                     "id": merchant.lower().replace(" ", "_"), "priority": 1000, "match_type": "contains",
@@ -301,6 +347,7 @@ def create_sample(paths: Paths, today: date | None = None) -> Paths:
 # Names that the built-in rules can't know.
 _INVENTED = (
     ("Northwind", "NORTHWIND PAYROLL", "Income", "Salary"),
+    ("Harbor Clinic", "HARBOR CLINIC PAYROLL", "Income", "Salary"),
     ("Oakwood Apartments", "OAKWOOD APARTMENTS", "Rent / Housing", None),
     ("Bright Electric", "BRIGHT ELECTRIC", "Utilities", None),
     ("Blue Door Cafe", "BLUE DOOR CAFE", "Dining", "Coffee"),

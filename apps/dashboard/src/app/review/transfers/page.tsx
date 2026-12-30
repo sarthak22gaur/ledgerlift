@@ -19,6 +19,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ArrowRightLeft, CircleAlert } from "lucide-react";
 import TransactionTable from "@/components/transactions/transaction-table";
 import type { TransferReview } from "@/server/data/types";
+import PossibleTransfers from "./possible-transfers";
 
 /** The bank of one side can have booked it some days later. */
 function dayGap(first: string, second: string): string {
@@ -31,7 +32,7 @@ export default function TransfersPage() {
 
   return (
     <DataPage<TransferReview> title="Review" path={`/api/review/transfers?${searchParams}`}>
-      {({ pairs, unmatched }) => {
+      {({ possible, pairs, unmatched }) => {
         const ccPaymentPairs = pairs.filter((p) => p.is_internal_payment);
         const matchedAmount = pairs.reduce((sum, p) => sum + p.amount, 0);
 
@@ -42,6 +43,7 @@ export default function TransfersPage() {
 
         return (
           <div className="space-y-6">
+            <PossibleTransfers questions={possible} />
             {/* Summary cards */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <Card>

@@ -1,12 +1,14 @@
+import { useState } from "react";
 import useSWR, { mutate, type SWRConfiguration } from "swr";
 import type { NamedAccount } from "@/server/data/types";
 import type { ReviewCounts } from "./navigation";
+import { useView, viewHref, type View } from "./view";
 
 export const NOT_RUNNING = "LedgerLift isn't running. Open Terminal and run `ledgerlift`.";
 
 /** The message can be shown to the user as it is. */
 export class ApiError extends Error {
-  constructor(message: string, readonly notRunning = false) {
+  constructor(message: string, readonly notRunning = false, readonly code?: string) {
     super(message);
   }
 }
@@ -38,8 +40,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     ledger = answeredBy;
   }
   if (!response.ok) {
-    const { error } = body as { error?: { message?: string } };
-    throw new ApiError(error?.message ?? `Error ${response.status}`);
+    const { error } = body as { error?: { message?: string; code?: string } };
+    throw new ApiError(error?.message ?? `Error ${response.status}`, false, error?.code);
   }
   return body as T;
 }
@@ -81,6 +83,23 @@ export function useApi<T>(path: string | null, options?: SWRConfiguration<T, Api
   return useSWR<T, ApiError>(path, request, { keepPreviousData: true, ...options });
 }
 
+/** Like useApi, for what depends on whose numbers the page shows. */
+export function useViewApi<T>(path: string) {
+  return useApiFor<T>(path, useView());
+}
+
+export function useApiFor<T>(path: string, whose: View) {
+  const key = viewHref(path, whose);
+  const view = viewHref("", whose);
+  const result = useSWR<T, ApiError>(key, request);
+  // Earlier results may stay on screen, but never those of someone else.
+  const [last, setLast] = useState<{ view: string; data: T }>();
+  if (result.data !== undefined && (last?.data !== result.data || last.view !== view)) {
+    setLast({ view, data: result.data });
+  }
+  return { data: result.data ?? (last?.view === view ? last.data : undefined), error: result.error };
+}
+
 /** Load everything on the page again, for example after a change was saved. */
 export function refetchAll() {
   return mutate((key) => typeof key === "string" && key.startsWith("/api/"));
@@ -112,7 +131,7 @@ export function useIsSample(): boolean {
 }
 
 export function useReviewCounts(): ReviewCounts | undefined {
-  return useApi<ReviewCounts>("/api/review/counts").data;
+  return useViewApi<ReviewCounts>("/api/review/counts").data;
 }
 
 export type FilterOptions = {
@@ -120,4 +139,5 @@ export type FilterOptions = {
   categories: string[];
   accounts: NamedAccount[]; // those with transactions
   merchants: string[];
+  isEmpty: boolean; // the whole ledger, not only what is shown
 };
