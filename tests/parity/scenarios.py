@@ -1,4 +1,4 @@
-"""The databases and calls that the TypeScript and Python data layers are compared on."""
+"""The databases and calls that the TypeScript results were recorded for."""
 
 from __future__ import annotations
 

@@ -335,6 +335,25 @@ def test_migrate_accounts_yaml_idempotent(
     assert count == 3, f"Expected 3 rows after two init_db calls, got {count}"
 
 
+def test_deleted_accounts_and_counterparties_stay_deleted(tmp_path: Path, paths) -> None:
+    from ledgerlift.store import get_connection, init_db
+
+    paths.rules.mkdir()
+    _write_accounts_yaml(paths.rules, _SAMPLE_ACCOUNTS_YAML)
+    (paths.rules / "internal_counterparties.yaml").write_text("counterparties: [Vanguard, Fidelity]\n")
+    db_file = tmp_path / "test.sqlite"
+    conn = get_connection(init_db(db_file))
+    names = "SELECT name FROM internal_counterparties ORDER BY name"
+    assert [row[0] for row in conn.execute(names)] == ["Fidelity", "Vanguard"]
+
+    conn.execute("DELETE FROM accounts")
+    conn.execute("DELETE FROM internal_counterparties WHERE name = 'Vanguard'")
+    conn.commit()
+    init_db(db_file)
+    assert conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0
+    assert [row[0] for row in conn.execute(names)] == ["Fidelity"]
+
+
 def test_migrate_accounts_yaml_skipped_when_table_has_rows(
     tmp_path: Path, paths
 ) -> None:
@@ -451,8 +470,8 @@ def test_reset_derived_state_resets_pipeline_meta(tmp_path: Path) -> None:
     assert _get_meta(conn, "last_enriched_at") == ""
 
 
-def test_clear_transfer_pairs_nulls_both_columns(tmp_path: Path) -> None:
-    from ledgerlift.store import init_db, get_connection, clear_transfer_pairs
+def test_replacing_transfer_pairs_clears_the_others(tmp_path: Path) -> None:
+    from ledgerlift.store import init_db, get_connection, replace_transfer_pairs
 
     db_file = tmp_path / "test.sqlite"
     init_db(db_file)
@@ -482,17 +501,12 @@ def test_clear_transfer_pairs_nulls_both_columns(tmp_path: Path) -> None:
     )
     conn.commit()
 
-    clear_transfer_pairs(conn)
+    replace_transfer_pairs(conn, {"txn-b": ("new", 0.8)})
 
     rows = conn.execute(
         "SELECT transfer_pair_id, transfer_match_confidence FROM transactions ORDER BY transaction_id"
     ).fetchall()
-    assert len(rows) == 2
-    for pair_id, confidence in rows:
-        assert pair_id is None
-        assert confidence is None
-
-
+    assert [tuple(row) for row in rows] == [(None, None), ("new", 0.8)]
 
 
 def test_listing_returns_all_rules_by_priority(tmp_path: Path) -> None:

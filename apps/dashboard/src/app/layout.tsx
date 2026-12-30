@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import PendingRerunBanner from "@/components/rules/pending-rerun-banner";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -50,8 +50,8 @@ export default function RootLayout({
           data-ledgerlift-app-root
           className="flex min-h-screen flex-col bg-background text-foreground"
         >
-          <PendingRerunBanner />
-          <div className="flex flex-1 flex-col">{children}</div>
+          {/* Pages read the URL's filters, which are only known in the browser. */}
+          <div className="flex flex-1 flex-col"><Suspense>{children}</Suspense></div>
         </div>
       </body>
     </html>

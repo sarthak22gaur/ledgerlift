@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { comparisonDayForMonth, monthRange, monthlyTransactionUrl, monthlyUrl, parseMonth, parseMonthlyFilters, shiftMonth } from "@/lib/monthly";
+import { monthRange, monthlyTransactionUrl, monthlyUrl, parseMonth, shiftMonth } from "@/lib/monthly";
 
 describe("monthly dates and URL scope", () => {
   it("validates calendar months and rolls over year boundaries", () => {
@@ -8,21 +8,11 @@ describe("monthly dates and URL scope", () => {
     expect(shiftMonth("2025-01", -1)).toBe("2024-12");
     expect(shiftMonth("2024-12", 1)).toBe("2025-01");
     expect(monthRange("2024-02")).toEqual({ startDate: "2024-02-01", endDate: "2024-02-29" });
-    expect(monthRange("2025-02", 31).endDate).toBe("2025-02-28");
-  });
-
-  it("aligns the current and latest imported months without claiming completeness", () => {
-    const now = new Date(2025, 4, 12, 12);
-    expect(comparisonDayForMonth("2025-05", "2025-05-20", "2025-05-20", now)).toBe(12);
-    expect(comparisonDayForMonth("2025-05", "2025-05-08", "2025-05-08", now)).toBe(8);
-    expect(comparisonDayForMonth("2025-02", "2025-02-20", "2025-02-20", now)).toBe(20);
-    expect(comparisonDayForMonth("2025-02", "2025-03-01", "2025-02-20", now)).toBeNull();
-    expect(comparisonDayForMonth("2025-02", "2025-02-28", "2025-02-28", now)).toBeNull();
+    expect(monthRange("2025-02").endDate).toBe("2025-02-28");
   });
 
   it("replaces stale dates and retains valid non-date dimensions", () => {
-    const filters = parseMonthlyFilters(new URLSearchParams("startDate=nonsense&endDate=2020-01-01&institutions=bank&accounts=checking&direction=invalid&minAmount=-2&search=coffee"));
-    expect(filters).toEqual({ institutions: ["bank"], accounts: ["checking"], search: "coffee" });
+    const filters = { institutions: ["bank"], accounts: ["checking"], search: "coffee" };
     const url = new URL(monthlyUrl("2025-02", { ...filters, startDate: "2020-01-01", endDate: "2020-01-31" }), "https://example.test");
     expect(url.searchParams.get("month")).toBe("2025-02");
     expect(url.searchParams.has("startDate")).toBe(false);

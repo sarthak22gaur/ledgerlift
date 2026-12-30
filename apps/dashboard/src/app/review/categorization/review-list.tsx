@@ -2,23 +2,27 @@
 
 import { useId, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Check, ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatDate } from "@/lib/date";
-import { categoryReviewOverrideId } from "@/lib/categorization-review";
+import { ApiError, postJson, refetchAll } from "@/lib/api";
 import type { CategorizationReviewRow } from "@/server/data/types";
 
 function money(amount: number, currency: string) {
   return `${currency} ${Math.abs(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-function ReviewCard({ transaction: txn, categories, canEdit, onSaved }: {
+/** One ID per transaction, so that a second decision replaces the first. */
+function overrideId(transactionId: string): string {
+  return `category-review:${transactionId}`;
+}
+
+function ReviewCard({ transaction: txn, categories, onSaved }: {
   transaction: CategorizationReviewRow;
   categories: string[];
-  canEdit: boolean;
   onSaved: (id: string) => void;
 }) {
   const inputId = useId();
@@ -30,25 +34,21 @@ function ReviewCard({ transaction: txn, categories, canEdit, onSaved }: {
   const savingRef = useRef(false);
 
   async function save(nextCategory: string, nextSubcategory: string) {
-    if (savingRef.current || !canEdit || !nextCategory.trim()) return;
+    if (savingRef.current || !nextCategory.trim()) return;
     savingRef.current = true;
     setSaving(true);
     setError("");
     try {
-      const response = await fetch("/api/rules/category-overrides", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: categoryReviewOverrideId(txn.transaction_id),
-          transaction_id: txn.transaction_id,
-          category: nextCategory.trim(),
-          ...(nextSubcategory.trim() ? { subcategory: nextSubcategory.trim() } : {}),
-        }),
+      await postJson("/api/rules/category-overrides", {
+        id: overrideId(txn.transaction_id),
+        transaction_id: txn.transaction_id,
+        category: nextCategory.trim(),
+        ...(nextSubcategory.trim() ? { subcategory: nextSubcategory.trim() } : {}),
       });
-      if (!response.ok) throw new Error("save failed");
       onSaved(txn.transaction_id);
-    } catch {
-      setError("Could not save this category. Your transaction is still here; try again.");
+    } catch (e) {
+      const reason = e instanceof ApiError && e.notRunning ? ` ${e.message}` : "";
+      setError(`Could not save this category. Your transaction is still here; try again.${reason}`);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -103,45 +103,41 @@ function ReviewCard({ transaction: txn, categories, canEdit, onSaved }: {
         </dl>
       </details>
 
-      {canEdit && (
-        <div className="mt-4 border-t pt-4" aria-busy={saving}>
-          {editing ? (
-            <form onSubmit={(event) => { event.preventDefault(); void save(category, subcategory); }} className="space-y-3">
-              <p className="text-xs text-muted-foreground">Change only this transaction. Leave subcategory blank to clear it.</p>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor={`${inputId}-category`}>Category</label><Input id={`${inputId}-category`} list={`${inputId}-categories`} value={category} onChange={(event) => setCategory(event.target.value)} required disabled={saving} /><datalist id={`${inputId}-categories`}>{categories.map((value) => <option key={value} value={value} />)}</datalist></div>
-                <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor={`${inputId}-subcategory`}>Subcategory (optional)</label><Input id={`${inputId}-subcategory`} value={subcategory} onChange={(event) => setSubcategory(event.target.value)} disabled={saving} /></div>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button type="submit" disabled={saving || !category.trim()}>Save category</Button>
-                <Button type="button" variant="ghost" disabled={saving} onClick={() => setEditing(false)}>Cancel</Button>
-              </div>
-            </form>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              <Button disabled={saving} onClick={() => void save(txn.category_normalized ?? "", txn.subcategory_normalized ?? "")}><Check className="size-3.5" />Confirm category</Button>
-              <Button variant="outline" disabled={saving} onClick={() => setEditing(true)}>Change category</Button>
+      <div className="mt-4 border-t pt-4" aria-busy={saving}>
+        {editing ? (
+          <form onSubmit={(event) => { event.preventDefault(); void save(category, subcategory); }} className="space-y-3">
+            <p className="text-xs text-muted-foreground">Change only this transaction. Leave subcategory blank to clear it.</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor={`${inputId}-category`}>Category</label><Input id={`${inputId}-category`} list={`${inputId}-categories`} value={category} onChange={(event) => setCategory(event.target.value)} required disabled={saving} /><datalist id={`${inputId}-categories`}>{categories.map((value) => <option key={value} value={value} />)}</datalist></div>
+              <div className="space-y-1.5"><label className="text-xs font-medium" htmlFor={`${inputId}-subcategory`}>Subcategory (optional)</label><Input id={`${inputId}-subcategory`} value={subcategory} onChange={(event) => setSubcategory(event.target.value)} disabled={saving} /></div>
             </div>
-          )}
-          <div className="mt-2 flex min-h-5 items-center gap-1.5 text-xs" aria-live="polite">
-            {saving && <><LoaderCircle className="size-3 animate-spin" aria-hidden="true" /><span>Saving…</span></>}
-            {error && <span role="alert" className="text-destructive">{error}</span>}
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" disabled={saving || !category.trim()}>Save category</Button>
+              <Button type="button" variant="ghost" disabled={saving} onClick={() => setEditing(false)}>Cancel</Button>
+            </div>
+          </form>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={saving} onClick={() => void save(txn.category_normalized ?? "", txn.subcategory_normalized ?? "")}><Check className="size-3.5" />Confirm category</Button>
+            <Button variant="outline" disabled={saving} onClick={() => setEditing(true)}>Change category</Button>
           </div>
+        )}
+        <div className="mt-2 flex min-h-5 items-center gap-1.5 text-xs" aria-live="polite">
+          {saving && <><LoaderCircle className="size-3 animate-spin" aria-hidden="true" /><span>Saving…</span></>}
+          {error && <span role="alert" className="text-destructive">{error}</span>}
         </div>
-      )}
+      </div>
     </article>
   );
 }
 
-export default function CategorizationReviewList({ transactions, total, page, pageSize, categories, canEdit }: {
+export default function CategorizationReviewList({ transactions, total, page, pageSize, categories }: {
   transactions: CategorizationReviewRow[];
   total: number;
   page: number;
   pageSize: number;
   categories: string[];
-  canEdit: boolean;
 }) {
-  const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
@@ -157,22 +153,21 @@ export default function CategorizationReviewList({ transactions, total, page, pa
   function onSaved(id: string) {
     setSavedIds((ids) => new Set(ids).add(id));
     setSaved(true);
-    router.refresh();
+    void refetchAll();
   }
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <p className="font-medium">{remaining} transaction{remaining === 1 ? "" : "s"} worth reviewing</p>
-        {!canEdit && <Badge variant="outline">Read-only shared view</Badge>}
       </div>
-      <p role="status" className="min-h-5 text-xs text-muted-foreground">{saved ? "Category saved. You can continue reviewing; run ledgerlift enrich --force to update derived categories and totals." : ""}</p>
+      <p role="status" className="min-h-5 text-xs text-muted-foreground">{saved ? "Category saved. You can continue reviewing; categories and totals update by themselves." : ""}</p>
       {visible.length === 0 ? (
         <div className="rounded-lg border border-dashed p-8 text-center">
           <h2 className="font-medium">No transactions to review in this view</h2>
           <p className="mt-2 text-sm text-muted-foreground">No remaining categorized transactions match these review signals and filters. This does not establish that every category is correct.</p>
         </div>
-      ) : visible.map((txn) => <ReviewCard key={txn.transaction_id} transaction={txn} categories={categories} canEdit={canEdit} onSaved={onSaved} />)}
+      ) : visible.map((txn) => <ReviewCard key={txn.transaction_id} transaction={txn} categories={categories} onSaved={onSaved} />)}
       <nav aria-label="Review pagination" className="flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-sm">
         <p className="text-muted-foreground">Page {page} of {Math.max(page, pages)} · up to {pageSize} per page</p>
         <div className="flex gap-2">

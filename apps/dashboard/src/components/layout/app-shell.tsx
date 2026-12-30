@@ -10,14 +10,14 @@ import {
 } from "@/components/ui/sheet";
 import Sidebar from "@/components/layout/sidebar";
 import Header from "@/components/layout/header";
+import { RefreshError } from "@/components/layout/refresh-status";
 
 type AppShellProps = {
   pageTitle: string;
-  canShare?: boolean;
   children: React.ReactNode;
 };
 
-export default function AppShell({ pageTitle, canShare, children }: AppShellProps) {
+export default function AppShell({ pageTitle, children }: AppShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
@@ -30,7 +30,7 @@ export default function AppShell({ pageTitle, canShare, children }: AppShellProp
       {/* Mobile sidebar (sheet) */}
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <div className="flex flex-1 flex-col overflow-hidden">
-          <Header pageTitle={pageTitle} canShare={canShare}>
+          <Header pageTitle={pageTitle}>
             <SheetTrigger
               render={
                 <Button
@@ -45,6 +45,7 @@ export default function AppShell({ pageTitle, canShare, children }: AppShellProp
             </SheetTrigger>
           </Header>
 
+          <RefreshError />
           <main className="flex-1 overflow-y-auto p-6">{children}</main>
         </div>
 

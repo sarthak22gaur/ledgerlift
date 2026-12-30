@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import shutil
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -84,7 +86,7 @@ def _load_yaml(path: Path) -> Any:
         return yaml.safe_load(fh)
 
 
-def _seed_base_rules(conn: sqlite3.Connection, rules_dir: Path) -> None:
+def _seed_base_rules(conn: sqlite3.Connection) -> None:
     existing = conn.execute(
         "SELECT COUNT(*) FROM merchant_rules WHERE source='base'"
     ).fetchone()[0]
@@ -178,6 +180,8 @@ def _seed_base_rules(conn: sqlite3.Connection, rules_dir: Path) -> None:
         )
         conn.commit()
 
+
+def _seed_counterparties(conn: sqlite3.Connection, rules_dir: Path) -> None:
     counterparties_path = rules_dir / "internal_counterparties.yaml"
     if counterparties_path.exists():
         data = _load_yaml(counterparties_path)
@@ -189,13 +193,13 @@ def _seed_base_rules(conn: sqlite3.Connection, rules_dir: Path) -> None:
             )
             conn.commit()
     else:
-        logger.warning("internal_counterparties.yaml not found at %s — skipping seed", counterparties_path)
+        logger.info("internal_counterparties.yaml not found at %s — skipping seed", counterparties_path)
 
 
 def _migrate_accounts_yaml(conn: sqlite3.Connection, rules_dir: Path) -> None:
     """One-shot migration: import accounts.yaml into the accounts table.
 
-    Called from init_db() after schema creation and base-rule seeding.
+    Called from init_db() when a ledger is first set up.
     No-ops if:
       - accounts.yaml does not exist in the rules folder, OR
       - the accounts table already has rows (SQLite is already authoritative).
@@ -212,7 +216,9 @@ def _migrate_accounts_yaml(conn: sqlite3.Connection, rules_dir: Path) -> None:
     try:
         data = _load_yaml(accounts_yaml_path)
     except Exception:
-        logger.exception("Failed to load %s — skipping accounts migration", accounts_yaml_path)
+        logger.exception(
+            "Failed to load %s. Fix it and run `ledgerlift accounts import`", accounts_yaml_path
+        )
         return
 
     if not data or "accounts" not in data:
@@ -244,7 +250,7 @@ def _migrate_accounts_yaml(conn: sqlite3.Connection, rules_dir: Path) -> None:
     migrated = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
     logger.info(
         "Migrated %d account(s) from %s into the SQLite accounts table. "
-        "accounts.yaml is no longer read at runtime — edit accounts via the dashboard or "
+        "accounts.yaml is no longer read at runtime — edit accounts in the app or "
         "`ledgerlift accounts import`.",
         migrated,
         accounts_yaml_path,
@@ -522,6 +528,19 @@ def _auto_export_vault(conn: sqlite3.Connection, paths: Paths) -> None:
         logger.warning("Vault YAML export failed — enrichment results are still saved", exc_info=True)
 
 
+def _write_yaml(path: Path, data: dict[str, Any]) -> None:
+    """Replace a file in one step, so that it is never half-written. Leave it alone if unchanged."""
+    path = path.resolve()  # a link stays a link
+    content = yaml.dump(data, allow_unicode=True, sort_keys=False).encode()
+    if path.exists() and path.read_bytes() == content:
+        return
+    partial = path.with_name(path.name + ".partial")
+    partial.write_bytes(content)
+    if path.exists():
+        shutil.copymode(path, partial)
+    os.replace(partial, path)
+
+
 def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
@@ -554,7 +573,7 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
             for r in mr_rows
         ]
     }
-    (out / "merchants.yaml").write_text(yaml.dump(mr_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    _write_yaml(out / "merchants.yaml", mr_data)
 
     cr_rows = conn.execute(
         """
@@ -605,15 +624,15 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
         }.items() if v is not None}
         cr_list.append({"id": r["id"], "priority": r["priority"], "when": when, "assign": assign})
     cr_data: dict[str, Any] = {"rules": cr_list}
-    (out / "categories.yaml").write_text(yaml.dump(cr_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    _write_yaml(out / "categories.yaml", cr_data)
 
     mo_rows = conn.execute("SELECT * FROM merchant_overrides").fetchall()
     mo_data: dict[str, Any] = {"overrides": [dict(r) for r in mo_rows]}
-    (out / "merchant_overrides.yaml").write_text(yaml.dump(mo_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    _write_yaml(out / "merchant_overrides.yaml", mo_data)
 
     co_rows = conn.execute("SELECT * FROM category_overrides").fetchall()
     co_data: dict[str, Any] = {"overrides": [dict(r) for r in co_rows]}
-    (out / "category_overrides.yaml").write_text(yaml.dump(co_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    _write_yaml(out / "category_overrides.yaml", co_data)
 
     acc_rows = conn.execute(
         "SELECT last4, institution, account_name, opened_date, closed_date FROM accounts"
@@ -621,11 +640,11 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
     acc_data: dict[str, Any] = {
         "accounts": [{k: v for k, v in dict(r).items() if v is not None} for r in acc_rows]
     }
-    (out / "accounts.yaml").write_text(yaml.dump(acc_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    _write_yaml(out / "accounts.yaml", acc_data)
 
     ic_names = [r[0] for r in conn.execute("SELECT name FROM internal_counterparties").fetchall()]
     ic_data: dict[str, Any] = {"counterparties": ic_names}
-    (out / "internal_counterparties.yaml").write_text(yaml.dump(ic_data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    _write_yaml(out / "internal_counterparties.yaml", ic_data)
 
 
 def init_db(db_path: Path | None = None, paths: Paths | None = None) -> Path:
@@ -640,12 +659,14 @@ def init_db(db_path: Path | None = None, paths: Paths | None = None) -> Path:
     with closing(_open_connection(resolved)) as conn:
         migrations.create_schema(conn)
         first_time = get_meta(conn, "schema_initialized_at") is None
-        _seed_base_rules(conn, paths.rules)
-        _migrate_accounts_yaml(conn, paths.rules)
-        # Later runs must not import: a table can be empty because its last row was deleted.
-        if first_time and paths.vault is not None:
-            with conn:
-                _import_vault_yamls(conn, paths.vault)
+        _seed_base_rules(conn)
+        # Later runs must not import: an entry can be missing because it was deleted.
+        if first_time:
+            _seed_counterparties(conn, paths.rules)
+            _migrate_accounts_yaml(conn, paths.rules)
+            if paths.vault is not None:
+                with conn:
+                    _import_vault_yamls(conn, paths.vault)
         _init_pipeline_meta(conn)  # last, so that a failed first import is tried again
 
     return resolved
@@ -787,6 +808,16 @@ def list_source_files(
     return conn.execute(f"SELECT * FROM source_files {where}", params).fetchall()
 
 
+# A failed new read keeps the file's earlier transactions, and rules still apply to those.
+_ENRICHABLE = (
+    "(parse_status = 'parsed' OR file_hash IN (SELECT source_file_hash FROM transactions))"
+)
+
+
+def list_enrichable_files(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(f"SELECT * FROM source_files WHERE {_ENRICHABLE}").fetchall()
+
+
 def upsert_transactions(
     conn: sqlite3.Connection,
     rows: list[dict[str, Any]],
@@ -845,30 +876,25 @@ def update_transaction_enrichment(
     )
 
 
-def update_transfer_pairs(
+def replace_transfer_pairs(
     conn: sqlite3.Connection,
-    pair_updates: dict[str, tuple[str, float]],
+    pairs: dict[str, tuple[str, float]],
 ) -> None:
-    rows = [
-        (pair_id, confidence, txn_id)
-        for txn_id, (pair_id, confidence) in pair_updates.items()
-    ]
-    conn.executemany(
-        """
-        UPDATE transactions
-        SET transfer_pair_id = ?, transfer_match_confidence = ?
-        WHERE transaction_id = ?
-        """,
-        rows,
-    )
-    conn.commit()
+    """Set the pair ID and confidence of these transactions and clear all others.
 
-
-def clear_transfer_pairs(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        "UPDATE transactions SET transfer_pair_id = NULL, transfer_match_confidence = NULL"
-    )
-    conn.commit()
+    This is one transaction, because totals count both sides of a transfer without a pair.
+    """
+    with conn:
+        conn.execute(
+            "UPDATE transactions SET transfer_pair_id = NULL, transfer_match_confidence = NULL "
+            "WHERE transfer_pair_id IS NOT NULL OR transfer_match_confidence IS NOT NULL"
+        )
+        conn.executemany(
+            "UPDATE transactions SET transfer_pair_id = ?, transfer_match_confidence = ? "
+            "WHERE transaction_id = ?",
+            [(pair_id, confidence, txn_id) for txn_id, (pair_id, confidence) in pairs.items()],
+        )
+        conn.execute("DELETE FROM pipeline_meta WHERE key = 'transfers_pending'")
 
 
 def upsert_statement(
@@ -953,8 +979,8 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.commit()
 
 
-# Everything a user can edit that feeds enrichment, plus accounts, which the dashboard
-# also reports as a rule change.
+# Everything a user can edit that feeds enrichment, plus accounts, which also count as a
+# rule change.
 _RULE_TABLES = (
     "merchant_rules",
     "category_rules",
@@ -983,7 +1009,7 @@ def mark_rules_changed(conn: sqlite3.Connection) -> None:
 def read_rules_state(conn: sqlite3.Connection) -> RulesState:
     """Identify the current rules. Read this before loading them for an enrichment run.
 
-    The dashboard edits rules without raising the revision, so their content is compared too.
+    SQL run by hand doesn't raise the revision, so the content is compared too.
     """
     digest = hashlib.sha256()
     for table in _RULE_TABLES:
@@ -992,8 +1018,31 @@ def read_rules_state(conn: sqlite3.Connection) -> RulesState:
     return RulesState(int(get_meta(conn, "rules_revision") or 0), digest.hexdigest())
 
 
+def rules_pending(conn: sqlite3.Connection) -> bool:
+    """Say whether rules were edited after the last run that applied them to every file."""
+    return get_meta(conn, "enrichment_dirty") == "1" or (
+        int(get_meta(conn, "rules_revision") or 0) != int(get_meta(conn, "enriched_revision") or 0)
+    )
+
+
+def mark_transfers_pending(conn: sqlite3.Connection) -> None:
+    """Note that pairs have to be matched again. The caller commits it with the new flags."""
+    conn.execute("INSERT OR REPLACE INTO pipeline_meta (key, value) VALUES ('transfers_pending', '1')")
+
+
+def refresh_pending(conn: sqlite3.Connection) -> bool:
+    """Say whether any transaction still lacks the current rules or transfer pairs."""
+    return (
+        rules_pending(conn)
+        or get_meta(conn, "transfers_pending") == "1"
+        or conn.execute(
+            f"SELECT 1 FROM source_files WHERE enrich_status != 'enriched' AND {_ENRICHABLE} LIMIT 1"
+        ).fetchone() is not None
+    )
+
+
 def record_enrichment(conn: sqlite3.Connection, started: RulesState, now_iso: str) -> None:
-    """Record a finished run, leaving rules edited since it started marked as pending."""
+    """Record a run that covered every file. Rules edited since it started stay pending."""
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         current = read_rules_state(conn)
@@ -1012,13 +1061,17 @@ def record_enrichment(conn: sqlite3.Connection, started: RulesState, now_iso: st
         )
 
 
+# How rules apply: the first match wins, and your own copy of a built-in rule goes before it.
+RULE_ORDER = "priority DESC, source = 'user' DESC, rule_id ASC"
+
+
 def list_merchant_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
-        """
+        f"""
         SELECT rule_id, id, priority, match_type, match_pattern,
                canonical_merchant, category, subcategory, source
         FROM merchant_rules
-        ORDER BY priority DESC, rule_id ASC
+        ORDER BY {RULE_ORDER}
         """
     ).fetchall()
     return [
@@ -1041,12 +1094,12 @@ def list_merchant_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 def list_category_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
-        """
+        f"""
         SELECT rule_id, id, priority, when_merchant_normalized, when_description_regex,
                when_transaction_type, when_direction, when_institution, when_account_name,
                assign_category, assign_subcategory, assign_confidence, source
         FROM category_rules
-        ORDER BY priority DESC, rule_id ASC
+        ORDER BY {RULE_ORDER}
         """
     ).fetchall()
     result = []

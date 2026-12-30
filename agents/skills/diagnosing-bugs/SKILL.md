@@ -26,7 +26,7 @@ Ways to build one, roughly in this order:
 7. **Bisection**: once the loop is a script, `git bisect run` it.
 8. **Human in the loop**, as a last resort: copy `scripts/hitl-loop.template.sh` outside the repo, edit the steps, and run it. The captured answers come back to you.
 
-For Python, run `python -m pytest tests/<file>.py::<test> -q`. For dashboard tests, run `npm test -- <file>` from `apps/dashboard/`. Use a synthetic statement or a temporary SQLite database seeded through the shared schema. For UI repros, use `npm run dev` on port 4005 with an isolated database and local test auth. Check transfer windows, rule precedence, cashflow predicates, and filter propagation when relevant.
+For Python, run `python -m pytest tests/<file>.py::<test> -q`. For dashboard tests, run `npm test -- <file>` from `apps/dashboard/`. Use a synthetic statement or a temporary SQLite database seeded through the shared schema. For UI repros, run `ledgerlift app --no-browser` on an isolated `LEDGERLIFT_HOME`, with `npm run dev` on port 4005 for live edits. Check transfer windows, rule precedence, cashflow predicates, and filter propagation when relevant.
 
 Then tighten it: faster (narrow the test, skip unrelated setup), sharper (assert the exact symptom, not "didn't raise"), and deterministic (pin time, seed randomness, fix payloads). For a flaky bug, raise the reproduction rate (loop it 100 times, parallelise) until it's debuggable.
 

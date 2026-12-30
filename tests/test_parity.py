@@ -1,6 +1,6 @@
-"""The Python data layer returns what the TypeScript one did.
+"""The Python data layer returns what the dashboard's former TypeScript one did.
 
-Four differences are intended:
+Seven differences are intended:
 
 - Override patterns are Python regular expressions, as they are when rules are applied. The
   recorded patterns mean the same in both languages, so nothing here depends on it.
@@ -11,6 +11,14 @@ Four differences are intended:
   binary. JavaScript read page=1e1 as 10 and minAmount=0x10 as 16. Here such a page is the
   first one, and such an amount is invalid. Nothing the dashboard links to looks like that, so
   it is tested below and not recorded.
+- Money in without a category is income. TypeScript left it out, because its condition for
+  unmatched card payments is NULL for such a row. Only the `unresolved` ledger has one. There
+  the recorded results have to match with that condition put back, and the effect of the
+  corrected one is tested below.
+- A rule with an invalid regular expression is rejected. TypeScript saved it. The one recorded
+  case is checked and then added by hand, so that the later calls still compare in full.
+- Among rules with equal priority, your own apply and are listed before the built-in ones.
+  TypeScript listed them in the order they were added. The recorded lists are rearranged.
 
 Amounts may differ by 1e-9. Rows may only trade places where the SQL leaves the order open,
 because they are equal in the column it sorts by.
@@ -34,11 +42,14 @@ from starlette.testclient import TestClient
 from ledgerlift.server.app import create_app
 from ledgerlift.services import reads, rules
 from ledgerlift.services.filters import first_values, parse_filters, parse_monthly_filters, parse_page
+from ledgerlift.services.queries import NOT_UNPAIRED_CC_PAYMENT_CREDIT
 from ledgerlift.store import get_connection
 from tests.parity.scenarios import SCENARIOS, TODAY
 
 EXPECTED = Path(__file__).parent / "parity" / "expected"
 ORIGIN = "http://127.0.0.1:8437"
+
+INVALID_REGEX = '"pattern": "(unclosed"'
 
 RULE_TABLES = (
     "merchant_rules", "category_rules", "merchant_overrides", "category_overrides",
@@ -47,6 +58,32 @@ RULE_TABLES = (
 
 
 # --- Making the same call in Python ---------------------------------------------
+
+
+class _FormerIncomeCondition:
+    """A connection whose queries leave out money in without a category, as TypeScript did."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+        former = NOT_UNPAIRED_CC_PAYMENT_CREDIT.replace(
+            "COALESCE(category_normalized, '')", "category_normalized"
+        )
+        return self._conn.execute(sql.replace(NOT_UNPAIRED_CC_PAYMENT_CREDIT, former), *args)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+def _save_as_typescript_did(db: Path, body: str) -> None:
+    rule = json.loads(body)
+    with closing(get_connection(db)) as conn, conn:
+        conn.execute(
+            "INSERT INTO merchant_rules (id, priority, match_type, match_pattern, canonical_merchant, source) "
+            "VALUES (?, ?, ?, ?, ?, 'user')",
+            (rule["id"], rule["priority"], *rule["match"].values(), rule["canonical_merchant"]),
+        )
 
 
 def _query_string(text: str) -> dict[str, str]:
@@ -202,6 +239,14 @@ def _expand(value: Any, transactions: list[dict]) -> Any:
     return value
 
 
+def _user_rules_first(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _user_rules_first(v) for k, v in value.items()}
+    if isinstance(value, list) and value and isinstance(value[0], dict) and "rule_id" in value[0]:
+        return sorted(value, key=lambda rule: (-rule["priority"], rule["source"] != "user"))
+    return value
+
+
 # --- Tests ----------------------------------------------------------------------
 
 
@@ -213,12 +258,21 @@ def _differences(name: str, paths: Any, db: Path) -> Iterator[str]:
 
     client = TestClient(create_app(replace(paths, db=db), 8437), base_url=ORIGIN, headers={"Origin": ORIGIN})
     with closing(get_connection(db)) as conn:
+        if name == "unresolved":
+            conn = _FormerIncomeCondition(conn)
         for item in recorded["results"]:
             fn, args = item["fn"], item["args"]
             expected = _expand(item["result"], transactions)
+            if fn != "ruleTables":  # these are the stored rows, not a list in the order rules apply
+                expected = _user_rules_first(expected)
             if fn == "request":
                 method, url, body = args
                 response = client.request(method, url, content=body)
+                if body and INVALID_REGEX in body:
+                    assert response.status_code == 400
+                    assert "not a valid regular expression" in response.json()["error"]["message"]
+                    _save_as_typescript_did(db, body)
+                    continue
                 actual = {"status": response.status_code, "body": response.json()}
                 if response.status_code != 200:
                     assert set(actual["body"]["error"]) == {"code", "message"}
@@ -235,6 +289,20 @@ def test_python_matches_the_recorded_results(name: str, paths, tmp_path: Path) -
     SCENARIOS[name].build(db)
     differences = list(_differences(name, paths, db))
     assert not differences, f"{len(differences)} differ:\n" + "\n".join(differences[:5])
+
+
+def test_money_in_without_a_category_is_income(tmp_path: Path) -> None:
+    db = tmp_path / "ledger.sqlite"
+    SCENARIOS["unresolved"].build(db)
+    with closing(get_connection(db)) as conn:
+        [(amount,)] = conn.execute(
+            "SELECT amount FROM transactions WHERE amount > 0 AND category_normalized IS NULL"
+        )
+        former = reads.overview_metrics(_FormerIncomeCondition(conn), {})
+        assert reads.overview_metrics(conn, {}) == former | {
+            "totalIncome": former["totalIncome"] + amount,
+            "netCashflow": former["netCashflow"] + amount,
+        }
 
 
 def test_the_comparison_notices_wrong_results() -> None:

@@ -1,6 +1,6 @@
 # LedgerLift
 
-Local-first ETL for personal statements and a Next.js dashboard over the same SQLite ledger. Python and TypeScript live in one repo. Base branch is `main`.
+Local-first ETL for personal statements and a local web app over the same SQLite ledger, with a Next.js interface served by Python. Python and TypeScript live in one repo. Base branch is `main`.
 
 ## Working in this repo
 

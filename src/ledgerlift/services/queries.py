@@ -26,14 +26,15 @@ NOT_EXCLUDED_CATEGORY = (
 )
 # The card side of an unmatched card payment is not income. The bank side still counts as an
 # expense, because without card statements it is the only record of that spending.
+# COALESCE because NOT (NULL = 'Credit Card Payment') is NULL, not true.
 NOT_UNPAIRED_CC_PAYMENT_CREDIT = (
-    "NOT (category_normalized = 'Credit Card Payment' AND amount > 0 AND transfer_pair_id IS NULL)"
+    "NOT (COALESCE(category_normalized, '') = 'Credit Card Payment' "
+    "AND amount > 0 AND transfer_pair_id IS NULL)"
 )
 # Money paid back to the user reduces expenses instead of adding to income.
 REIMBURSEMENT_IN_AMOUNT = (
     "CASE WHEN amount > 0 AND category_normalized = 'Reimbursement' THEN amount ELSE 0 END"
 )
-# COALESCE because NOT (NULL = 'Reimbursement') is NULL, not true.
 NOT_REIMBURSEMENT_IN = "NOT (COALESCE(category_normalized, '') = 'Reimbursement' AND amount > 0)"
 
 NOT_INTERNAL_FLOW = f"({NOT_TRANSFER_PAIR} AND {NOT_INTERNAL_SWEEP})"

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
 import sqlite3
+from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -403,31 +404,37 @@ def enrich_all(
     account: str | None = None,
     force: bool = False,
     enable_fuzzy: bool = True,
+    before_file: Callable[[], None] = lambda: None,
 ) -> dict[str, int]:
-    """Enrich all parsed transactions with merchant and category rules."""
+    """Apply merchant and category rules to the saved transactions.
+
+    Files that already have the current rules are skipped unless `force` is set. An
+    exception from `before_file` stops the run, and the next one starts over.
+    """
     from ledgerlift.enrich.engine import RuleEngine
 
     paths.ensure_dirs()
     rules_state = _store.read_rules_state(conn)
+    every_file = force or _store.rules_pending(conn)
     engine = RuleEngine.from_db(conn, enable_fuzzy=enable_fuzzy)
 
-    parsed_files = _store.list_source_files(conn, parse_status="parsed")
     counts = {
         "files": 0, "skipped": 0, "total": 0,
         "resolved_merchants": 0, "unresolved_merchants": 0,
         "resolved_categories": 0, "unresolved_categories": 0,
     }
 
-    for sf in parsed_files:
+    for sf in _store.list_enrichable_files(conn):
         if institution and sf["institution"] != institution:
             continue
         if account and sf["account_name"] != account:
             continue
 
-        if not force and sf["enrich_status"] == "enriched":
+        if not every_file and sf["enrich_status"] == "enriched":
             counts["skipped"] += 1
             continue
 
+        before_file()
         file_hash = sf["file_hash"]
         txn_rows = _store.list_transactions(conn, source_file_hash=file_hash)
 
@@ -467,6 +474,7 @@ def enrich_all(
                 "enriched_at": etxn.enriched_at.isoformat() if etxn.enriched_at else now,
             }
             _store.update_transaction_enrichment(conn, etxn.transaction_id, updates)
+        _store.mark_transfers_pending(conn)
         conn.commit()
 
         _store.mark_source_file_enriched(
@@ -481,7 +489,8 @@ def enrich_all(
         counts["resolved_categories"] += resolved_categories
         counts["unresolved_categories"] += unresolved_categories
 
-    _store.record_enrichment(conn, rules_state, _now_iso())
+    if not (institution or account or counts["skipped"]):
+        _store.record_enrichment(conn, rules_state, _now_iso())
 
     _store._auto_export_vault(conn, paths)
 
@@ -498,11 +507,8 @@ def run_transfer_matching(conn: sqlite3.Connection) -> dict[str, int]:
     """Match transfer pairs across all transactions and write results back to DB."""
     from ledgerlift.enrich.transfers import match_transfer_pairs
 
-    _store.clear_transfer_pairs(conn)
-    all_rows = _store.list_transactions(conn)
-    all_txns = [_row_to_txn(row) for row in all_rows]
-
-    before_paired = sum(1 for t in all_txns if t.transfer_pair_id)
+    unpaired = {"transfer_pair_id": None, "transfer_match_confidence": None}
+    all_txns = [_row_to_txn(row).model_copy(update=unpaired) for row in _store.list_transactions(conn)]
     matched = match_transfer_pairs(all_txns)
 
     pair_updates: dict[str, tuple[str, float]] = {}
@@ -510,12 +516,19 @@ def run_transfer_matching(conn: sqlite3.Connection) -> dict[str, int]:
         if txn.transfer_pair_id:
             pair_updates[txn.transaction_id] = (txn.transfer_pair_id, txn.transfer_match_confidence or 0.0)
 
-    if pair_updates:
-        _store.update_transfer_pairs(conn, pair_updates)
+    _store.replace_transfer_pairs(conn, pair_updates)
 
     pairs_found = len({v[0] for v in pair_updates.values()})
     logger.info("Transfer matching: %d pairs found", pairs_found)
     return {"pairs": pairs_found, "transactions_paired": len(pair_updates)}
+
+
+def refresh(
+    conn: sqlite3.Connection, paths: Paths, before_file: Callable[[], None] = lambda: None
+) -> None:
+    """Bring categories and transfer pairs up to date with the current rules."""
+    enrich_all(conn, paths, before_file=before_file)
+    run_transfer_matching(conn)
 
 
 def export(

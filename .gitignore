@@ -49,6 +49,9 @@ node_modules/
 .env.local
 .env*.local
 
+# Built from apps/dashboard by scripts/build_release.py
+/src/ledgerlift/ui/
+
 # Audit / private notes (lives in vault repo)
 AUDIT.md
 

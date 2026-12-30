@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback } from "react";
+import { request, refetchAll } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import {
   Dialog,
@@ -30,7 +31,6 @@ type Props = {
   params: Record<string, string>;
   impactParams?: Record<string, string>;
   title: string;
-  onDeleted: () => void;
   trigger: React.ReactElement;
 };
 
@@ -40,7 +40,6 @@ export function ConfirmDeleteDialog({
   params,
   impactParams,
   title,
-  onDeleted,
   trigger,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -56,11 +55,9 @@ export function ConfirmDeleteDialog({
       const url = new URL(impactEndpoint, window.location.origin);
       const resolvedImpactParams = impactParams ?? params;
       for (const [k, v] of Object.entries(resolvedImpactParams)) url.searchParams.set(k, v);
-      const res = await fetch(url.toString());
-      if (res.ok) {
-        const data = (await res.json()) as ImpactData;
-        setImpact(data);
-      }
+      setImpact(await request<ImpactData>(url.toString()));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unknown error");
     } finally {
       setLoadingImpact(false);
     }
@@ -81,14 +78,11 @@ export function ConfirmDeleteDialog({
     try {
       const url = new URL(endpoint, window.location.origin);
       for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-      const res = await fetch(url.toString(), { method: "DELETE" });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(data.error ?? `Error ${res.status}`);
-        return;
-      }
+      await request(url.toString(), { method: "DELETE" });
       setOpen(false);
-      onDeleted();
+      void refetchAll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unknown error");
     } finally {
       setDeleting(false);
     }

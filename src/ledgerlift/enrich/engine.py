@@ -340,9 +340,19 @@ class RuleEngine:
     def enrich(self, txn: CanonicalTransaction) -> CanonicalTransaction:
         """Apply all enrichment rules to a transaction.
 
-        Returns a new CanonicalTransaction with enrichment fields populated.
+        Returns a new CanonicalTransaction with enrichment fields populated. They depend only
+        on the imported fields and the current rules, never on an earlier result.
         """
-        updates: dict = {"enriched_at": datetime.now()}
+        updates: dict = {
+            "enriched_at": datetime.now(),
+            "merchant_normalized": None,
+            "merchant_confidence": None,
+            "merchant_rule_id": None,
+            "category_normalized": None,
+            "category_confidence": None,
+            "category_rule_id": None,
+            "subcategory_normalized": None,
+        }
 
         desc_norm = txn.description_normalized
         desc_clean = clean_for_matching(desc_norm)
@@ -391,9 +401,22 @@ class RuleEngine:
                         category_resolved = True
                     break
 
+        # Before the category rules, because they can name a merchant found in either of these ways.
+        fuzzy_result = None
+        if not merchant_resolved:
+            if self.fuzzy_matcher:
+                fuzzy_result = self.fuzzy_matcher.find_match(desc_clean)
+            if fuzzy_result:
+                updates["merchant_normalized"] = fuzzy_result.canonical_merchant
+                updates["merchant_confidence"] = fuzzy_result.confidence
+                updates["merchant_rule_id"] = fuzzy_result.rule_id
+            else:
+                updates["merchant_normalized"] = extract_merchant_candidate(desc_norm)
+                updates["merchant_confidence"] = 0.3
+
         if not category_resolved:
             for rule in self.category_rules:
-                if self._category_rule_matches(rule, txn, updates.get("merchant_normalized")):
+                if self._category_rule_matches(rule, txn, updates["merchant_normalized"]):
                     updates["category_normalized"] = rule.category
                     updates["category_confidence"] = rule.confidence
                     updates["category_rule_id"] = rule.id
@@ -423,31 +446,16 @@ class RuleEngine:
         if not category_resolved:
             updates["category_normalized"] = "Uncategorized"
             updates["category_confidence"] = 0.0
-            updates["category_rule_id"] = None
 
-        if not merchant_resolved and self.fuzzy_matcher:
-            fuzzy_result = self.fuzzy_matcher.find_match(desc_clean)
-            if fuzzy_result:
-                updates["merchant_normalized"] = fuzzy_result.canonical_merchant
-                updates["merchant_confidence"] = fuzzy_result.confidence
-                updates["merchant_rule_id"] = fuzzy_result.rule_id
-                merchant_resolved = True
+            if fuzzy_result and fuzzy_result.category:
+                updates["category_normalized"] = fuzzy_result.category
+                updates["category_confidence"] = round(fuzzy_result.confidence * 0.9, 3)
+                updates["category_rule_id"] = fuzzy_result.rule_id
+                updates["subcategory_normalized"] = fuzzy_result.subcategory
 
-                if fuzzy_result.category and not category_resolved:
-                    updates["category_normalized"] = fuzzy_result.category
-                    updates["category_confidence"] = round(fuzzy_result.confidence * 0.9, 3)
-                    updates["category_rule_id"] = fuzzy_result.rule_id
-                    updates["subcategory_normalized"] = fuzzy_result.subcategory
-                    category_resolved = True
-
-        if not merchant_resolved:
-            updates["merchant_normalized"] = extract_merchant_candidate(desc_norm)
-            updates["merchant_confidence"] = 0.3
-            updates["merchant_rule_id"] = None
-
-        resolved_category = updates.get("category_normalized") or txn.category_normalized
-        resolved_subcategory = updates.get("subcategory_normalized") or txn.subcategory_normalized
-        resolved_merchant = updates.get("merchant_normalized") or txn.merchant_normalized
+        resolved_category = updates["category_normalized"]
+        resolved_subcategory = updates["subcategory_normalized"]
+        resolved_merchant = updates["merchant_normalized"]
         # Sweeps are one-sided (only one leg in statements) and can never pair.
         no_pair_expected = resolved_subcategory in ("Internal Sweep",)
         legacy_internal_payment = self._is_internal_payment(txn)
@@ -474,8 +482,7 @@ class RuleEngine:
         merchant_norm: str | None = None,
     ) -> bool:
         if rule.merchant_normalized:
-            effective_merchant = merchant_norm or txn.merchant_normalized or ""
-            if effective_merchant not in rule.merchant_normalized:
+            if (merchant_norm or "") not in rule.merchant_normalized:
                 return False
 
         if rule.compiled_desc:

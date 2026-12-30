@@ -2,9 +2,9 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Local-first ETL pipeline for parsing personal financial statements (PDFs/CSVs) into a canonical transaction ledger, with a Next.js analytics dashboard.
+Local-first ETL pipeline for parsing personal financial statements (PDFs/CSVs) into a canonical transaction ledger, with an app for exploring it in your browser.
 
-Everything runs on your laptop. Your statements, parsed transactions, and rules stay in `data/` (gitignored) — nothing is uploaded to a third party. The dashboard reads from the same SQLite database the pipeline writes to.
+Everything runs on your computer. Your statements, parsed transactions and rules stay in one folder on it, and nothing is uploaded to a third party.
 
 ## Supported Sources
 
@@ -23,37 +23,50 @@ Other institutions need a contributed parser before they work — see [Adding Ne
 
 ## Quick Start
 
-### Prerequisites
+### Install
 
-- Python 3.12+
-- Node.js 18+ (for the dashboard)
-
-### Setup
+On macOS or Linux, run this in Terminal:
 
 ```bash
-# 1. Clone and install
-git clone https://github.com/sarthak22gaur/ledgerlift.git
-cd ledgerlift
-pip install -e ".[dev]"
-
-# 2. Drop your statement files and run the pipeline
-mkdir -p data/statements
-# Copy your PDF/CSV statements into data/statements/
-ledgerlift e2e --force   # intake → scan → parse → enrich → export (full rebuild)
-
-# 3. Start the dashboard
-cd apps/dashboard
-cp .env.example .env.local  # defaults work fine; edit only if needed
-npm install
-npm run dev
-# Open http://localhost:4005
-
-# 4. Add your account mappings in the dashboard: /rules → Accounts tab
-#    (map each statement's last-4 digits to an institution/account), then
-#    re-run `ledgerlift e2e` to apply them.
+curl -fsSL https://github.com/sarthak22gaur/ledgerlift/releases/latest/download/install.sh | sh
 ```
 
-To add more statements later, drop them in `data/statements/` and run `ledgerlift e2e` (no `--force` needed — only new files will be processed).
+It needs no Python, Node.js or GitHub account. It installs LedgerLift with [uv](https://docs.astral.sh/uv/) and opens the app. Next time, open a new Terminal window and run `ledgerlift`.
+
+If you don't have uv, the script adds it in `~/.local/bin`. uv downloads Python 3.13 if you don't have that either. So that Terminal finds the `ledgerlift` command, uv may add its folder to your PATH in your shell's startup files, such as `~/.zshenv` or `~/.bashrc`.
+
+To update, close the app and run the same line again. `uv tool upgrade` doesn't work, because LedgerLift isn't on a package index. Your ledger is in a folder of its own and is not touched. `uv tool uninstall ledgerlift` removes the program and leaves that folder.
+
+### Add statements
+
+Statements are still added with commands. Close the app first (Ctrl+C in its Terminal window), because only one program can change the ledger at a time.
+
+```bash
+# 1. Put your PDF and CSV statements in the inbox folder. On macOS:
+mkdir -p ~/Library/Application\ Support/LedgerLift/inbox
+open ~/Library/Application\ Support/LedgerLift/inbox
+
+# 2. Import them, then open the app again
+ledgerlift e2e
+ledgerlift
+```
+
+On Linux the folder is `~/.local/share/LedgerLift/inbox`. Chase files are recognized by the last four digits in their name, so add those under Rules → Account Mappings first.
+
+### Run from a checkout
+
+Needs Python 3.12+, and Node.js 20.9+ with npm to build the web interface.
+
+```bash
+git clone https://github.com/sarthak22gaur/ledgerlift.git
+cd ledgerlift
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+python scripts/build_release.py --ui-only   # again after every update
+ledgerlift
+```
+
+A checkout keeps its files in `data/`, so statements go in `data/statements/`. A `.env` file in the checkout can choose other locations; see `.env.example`.
 
 ## Usage
 
@@ -110,10 +123,10 @@ ledgerlift parse --force
 ### enrich — Apply merchant and category rules
 
 ```bash
-# Enrich all parsed transactions
+# Enrich new transactions, or all of them if rules changed since the last run
 ledgerlift enrich
 
-# Force re-enrichment (e.g., after updating rules)
+# Re-enrich everything regardless
 ledgerlift enrich --force
 ```
 
@@ -188,49 +201,30 @@ ledgerlift -v parse
 ledgerlift -v run
 ```
 
-## Dashboard
-
-LedgerLift includes a Next.js analytics dashboard under `apps/dashboard/` that reads the SQLite database directly — no database server required.
-
-### Local setup
+## The app
 
 ```bash
-# 1. Make sure the database exists
-ledgerlift e2e   # or just `ledgerlift run` if files are already in data/raw/
-
-# 2. Install and run the dashboard
-cd apps/dashboard
-cp .env.example .env.local  # defaults are fine for local use
-npm install
-npm run dev
-# Open http://localhost:4005
+ledgerlift                                  # start it and open the browser
+ledgerlift app --no-browser --port 9000     # choose a port, and don't open the browser
 ```
+
+The app uses port 8437, or the next free one. If it is already running, `ledgerlift` opens it. It runs until you press Ctrl+C.
+
+When you change a rule or a category, the app updates every affected transaction and total by itself.
+
+While the app is open, `ledgerlift` commands that change the ledger stop with a message. Commands that only read still work.
 
 ### Environment variables
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `LEDGERLIFT_DB` | No | Path to `ledgerlift.sqlite`, or a `libsql://` URL for a hosted Turso database. Defaults to `../../data/state/ledgerlift.sqlite`. |
-| `LIBSQL_AUTH_TOKEN` | No | Auth token for Turso / hosted libSQL. Not needed for local file access. |
-| `APP_ACCESS_KEY` | No | Password gate (open access if unset). |
-| `NEXT_PUBLIC_APP_NAME` | No | App display name. |
-| `NEXT_PUBLIC_APP_ENV` | No | Environment label. |
+| Variable | Description |
+|----------|-------------|
+| `LEDGERLIFT_HOME` | Folder for everything LedgerLift stores. Defaults to `data/` in a checkout, or the per-user data folder. |
+| `LEDGERLIFT_VAULT` | Folder that holds the database and copies of your rules as YAML. |
+| `LEDGERLIFT_DB` | Path to the database file. Wins over `LEDGERLIFT_VAULT`, and turns the YAML copies off. |
 
-### Hosted Turso database
+### Using your own proxy
 
-To point the dashboard at a hosted [Turso](https://turso.tech/) database, set `LEDGERLIFT_DB=libsql://your-db.turso.io` and `LIBSQL_AUTH_TOKEN=<token>`. Any `libsql://`, `https://`, or `wss://` value in `LEDGERLIFT_DB` is passed through to `@libsql/client` unchanged; filesystem resolution only applies when no URL scheme is present.
-
-### Local API (in progress)
-
-A Python server offers the dashboard's data and rule edits as JSON. It will replace the dashboard's own data layer; for now the dashboard does not use it.
-
-```bash
-python -m ledgerlift.server   # http://127.0.0.1:8437, or choose with --port
-```
-
-It only listens on this computer. While it runs, `ledgerlift` commands that change the ledger stop with a message, and commands that only read still work.
-
-If you put your own proxy in front of it, such as Tailscale Serve, list the proxy's hostname in `settings.json`. The file is in the LedgerLift folder (`data/state/` in a checkout), and changes apply at once:
+The app only listens on this computer. If you put your own proxy in front of it, such as Tailscale Serve, list the proxy's hostname in `settings.json`. The file is in the LedgerLift folder (`data/state/` in a checkout), and changes apply at once:
 
 ```json
 {"allowed_addresses": ["my-mac.example.ts.net"]}
@@ -238,44 +232,41 @@ If you put your own proxy in front of it, such as Tailscale Serve, list the prox
 
 A plain name means the default port; write `name:8443` for another one. **Anyone who can reach that address can read and change everything.** There is no login. The list only stops other websites from using your browser to reach LedgerLift, so limit access in the proxy itself.
 
-### Dashboard pages
+### Pages
 
 | Page | URL | Description |
 |------|-----|-------------|
 | Overview | `/` | KPI cards, cashflow chart, category breakdown, top merchants |
+| Monthly Overview | `/monthly` | Spending of one month by category, compared with earlier months |
 | Transactions | `/transactions` | Searchable, filterable transaction table with pagination |
+| Calendar | `/calendar` | Spending or net cashflow by year, month and day |
 | Categories | `/categories` | Category spending breakdown with chart and table |
 | Merchants | `/merchants` | Merchant spending ranked by total |
 | Accounts | `/accounts` | Institution/account summaries with net flow |
+| Categorization | `/review/categorization` | Categorized transactions worth a second look |
 | Unresolved | `/review/unresolved` | Uncategorized transactions for review |
 | Transfers | `/review/transfers` | Matched transfer pairs and candidates |
 | Rules | `/rules` | Merchant and category rules editor |
 
-### Dashboard stack
+### Stack
 
-- Next.js 16 with App Router
+- Starlette and uvicorn serve the API and the built pages
+- Next.js 16 with App Router, exported as static files
+- SWR for loading data
 - TypeScript
 - Tailwind CSS + shadcn/ui
 - ECharts for charts
-- `@libsql/client` for SQLite access (server-side only)
-- Zod for validation
+- Zod for validating filters in the URL
 
 ## Architecture
 
 ```
-┌──────────────────────────────────────────────────────┐
-│                  Laptop (local)                      │
-│                                                      │
-│  Statements ──► ETL Pipeline ──► ledgerlift.sqlite   │
-│   (PDF/CSV)    (scan/parse/                 │        │
-│                 enrich/export)              ▼        │
-│                                    Next.js dashboard │
-│                                    (reads SQLite     │
-│                                     directly)        │
-└──────────────────────────────────────────────────────┘
+Statements ──► pipeline ──► ledgerlift.sqlite ◄──► local server ◄──► your browser
+(PDF/CSV)      (scan, parse,                       (API and pages,
+                enrich, export)                     127.0.0.1 only)
 ```
 
-Everything runs locally. The pipeline and the dashboard share a single SQLite file (`data/state/ledgerlift.sqlite`) — no database server, no sync step, nothing to host. Bring your own statements, run the pipeline, open the dashboard.
+Everything runs locally, and Python is the only thing that opens the database. There is no database server, no sync step and nothing to host.
 
 ## Purpose
 
@@ -290,14 +281,15 @@ LedgerLift takes raw bank statement PDFs and CSVs and converts them into clean, 
 ```
 ledgerlift/
   src/ledgerlift/               # Python ETL pipeline
-  apps/dashboard/               # Next.js analytics dashboard
+  apps/dashboard/               # Web interface (Next.js)
+  scripts/                      # Release build and installer
   tests/                        # Python tests
   data/
     statements/                 # Drop folder — put files here, run `intake`
     raw/                        # Organized source files (auto-sorted by intake)
     exports/                    # Final canonical output (CSV + JSON)
     state/                      # ledgerlift.sqlite — pipeline state + transactions + rules
-    rules/                      # Optional accounts.yaml / internal_counterparties.yaml seeds
+    rules/                      # Optional accounts.yaml / internal_counterparties.yaml, read when the ledger is created
     logs/
 ```
 
@@ -319,7 +311,7 @@ Files are automatically routed by filename pattern or content inspection:
 | `activity*.csv` (detected by column headers) | Amex | Credit |
 | UUID-named PDFs (detected by content) | SoFi | Bank |
 
-The last-4 digits in filenames map to specific accounts stored in the SQLite database. Add your account mappings via the dashboard `/rules` → Accounts tab after the first `ledgerlift e2e --force`.
+The last-4 digits in filenames map to specific accounts stored in the SQLite database. Add your account mappings in the app under Rules → Account Mappings.
 
 ## Enrichment
 
@@ -338,9 +330,9 @@ After parsing, the `enrich` step applies rules-based merchant normalization and 
 
 Rules and account mappings live in the SQLite database (`data/state/ledgerlift.sqlite`), not in YAML files. The packaged `src/ledgerlift/resources/*.base.yaml` files are **seed data only** — they are read once at database initialization time and inserted into the rule tables with `source='base'`. Re-seeding is idempotent (INSERT OR IGNORE), so user edits survive re-runs.
 
-Account mappings (last-4 → institution/account routing for intake, and opened/closed lifecycle dates for coverage) are stored in the `accounts` table. Edit them via the dashboard `/rules` → Accounts tab, or bulk-import from a YAML file with `ledgerlift accounts import [PATH]`.
+Account mappings (last-4 → institution/account routing for intake, and opened/closed lifecycle dates for coverage) are stored in the `accounts` table. Edit them in the app under Rules → Account Mappings, or bulk-import from a YAML file with `ledgerlift accounts import [PATH]`.
 
-The preferred way to add or edit merchant/category rules is the dashboard's `/rules` page. You can also edit rules directly via SQL.
+The preferred way to add or edit merchant/category rules is the app's Rules page. After editing them with SQL instead, run `ledgerlift enrich --force`.
 
 To export the current DB rule state to YAML (for backup or private versioning):
 
@@ -357,7 +349,7 @@ export LEDGERLIFT_DB=~/my-private-finances/ledgerlift.sqlite
 ledgerlift e2e --force
 ```
 
-The dashboard picks up the same env var, so both the pipeline and dashboard read/write the same file. No separate vault directory or sync step needed.
+The app uses the same variable, so it opens the same file.
 
 ## Output Schema
 
@@ -383,7 +375,7 @@ Each canonical transaction contains:
 
 - **Scan** registers files by SHA-256 hash. Renamed files with same content are recognized.
 - **Parse** skips files already successfully parsed. Use `--force` to override.
-- **Enrich** skips files already enriched. Use `--force` to re-apply rules after edits.
+- **Enrich** skips files already enriched, unless rules changed since the last run. Use `--force` to re-apply them anyway.
 - **Export** deduplicates transactions and produces deterministic output. Uses enriched data when available.
 - The SQLite database (`data/state/ledgerlift.sqlite`) tracks all state: parse status, enrichment status, timestamps, error counts, and rule tables.
 
@@ -396,7 +388,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for a detailed guide.
 3. Implement `name`, `version`, and `parse()` methods
 4. Register it in `ledgerlift/parsers/__init__.py` `PARSER_REGISTRY`
 5. Add the institution/account to `config.py` `SUPPORTED_SOURCES`
-6. Add an account mapping via the dashboard `/rules` → Accounts tab (or `ledgerlift accounts import`) or add content-based detection in `intake.py`
+6. Add an account mapping in the app under Rules → Account Mappings (or `ledgerlift accounts import`) or add content-based detection in `intake.py`
 
 ### Parser types
 
@@ -409,7 +401,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for a detailed guide.
 # Python ETL tests
 pytest -v
 
-# Dashboard tests
+# Web interface tests
 cd apps/dashboard && npm test
 ```
 
@@ -423,7 +415,6 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup inst
 - No OCR support yet
 - Deduplication is conservative (within same source file only)
 - Amex CSVs don't include card number, so all Amex CSVs map to a single account
-- Dashboard hosting requires the SQLite file to be reachable by the server; the current setup is local-only (a hosted Turso path is on the roadmap)
 
 ## Roadmap
 
@@ -431,7 +422,6 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup inst
 - [ ] Firefly III direct import
 - [ ] ML-based category suggestions
 - [ ] More institution parsers (contributions welcome!)
-- [ ] Turso hosted deployment path
 
 ## Status & scope
 

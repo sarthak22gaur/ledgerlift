@@ -86,14 +86,6 @@ export type CategoryBreakdown = {
   percentage: number;
 };
 
-export type MonthlySpendingRow = {
-  category: string | null;
-  amount: number;
-  count: number;
-  importedCount: number;
-  latestDate: string | null;
-};
-
 export type MonthlyCategory = CategoryBreakdown & {
   comparisonAmount: number;
   previousAmount: number | null;
@@ -179,9 +171,29 @@ export type CategorizationReviewRow = Transaction & {
   reviewReasons: CategorizationReviewReason[];
 };
 
-export type CategorizationBaselineRow = Pick<Transaction,
-  "transaction_id" | "amount" | "currency" | "direction" | "merchant_normalized" | "category_normalized"
->;
+export type Overview = {
+  metrics: OverviewMetrics;
+  cashflow: CashflowSeries[];
+  categories: CategoryBreakdown[];
+  merchants: MerchantSummary[];
+  recentResult: PaginatedResult<Transaction>;
+  dateRange: { minDate: string; maxDate: string };
+};
+
+export type AccountSummary = {
+  id: string;
+  institution: string;
+  account_name: string;
+  account_type: string;
+  transaction_count: number;
+  total_income: number;
+  total_expenses: number;
+};
+
+export type TransferReview = {
+  pairs: TransferPair[];
+  unmatched: PaginatedResult<Transaction>;
+};
 
 export type CalendarYearPoint = { year: string; value: number };
 
@@ -203,3 +215,14 @@ export type SeasonPoint = {
 };
 
 export type MonthOfYearPoint = { month: string; value: number; txn_count: number };
+
+export type CalendarData = {
+  yearSeries: CalendarYearPoint[];
+  monthSeries: CalendarMonthPoint[] | null;
+  yearHeatmap: CalendarDayPoint[] | null;
+  dayHeatmap: CalendarDayPoint[] | null;
+  dayTransactions: PaginatedResult<Transaction> | null;
+  dowSeries: DayOfWeekPoint[];
+  seasonSeries: SeasonPoint[];
+  moySeries: MonthOfYearPoint[];
+};

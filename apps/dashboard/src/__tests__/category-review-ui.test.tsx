@@ -1,21 +1,20 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
-import { createRoot, hydrateRoot, type Root } from "react-dom/client";
-import { renderToStaticMarkup, renderToString } from "react-dom/server";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CategorizationReviewList from "@/app/review/categorization/review-list";
 import CategorizationPage from "@/app/review/categorization/page";
+import { mutate } from "swr";
 import type { CategorizationReviewRow } from "@/server/data/types";
 
-const { push, refresh, getCategorizationReview, getFilterOptions, canShare, currentParams } = vi.hoisted(() => ({
-  push: vi.fn(), refresh: vi.fn(), getCategorizationReview: vi.fn(), getFilterOptions: vi.fn(), canShare: vi.fn(),
+const { push, refetchAll, currentParams } = vi.hoisted(() => ({
+  push: vi.fn(), refetchAll: vi.fn(),
   currentParams: { value: "institutions=Example+Bank&accounts=Everyday&search=sample&categories=Shopping" },
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push, refresh }), usePathname: () => "/review/categorization", useSearchParams: () => new URLSearchParams(currentParams.value) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }), usePathname: () => "/review/categorization", useSearchParams: () => new URLSearchParams(currentParams.value) }));
 vi.mock("@/components/layout/app-shell", () => ({ default: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
-vi.mock("@/server/auth/can-share", () => ({ canShare }));
-vi.mock("@/server/data/repository", () => ({ getCategorizationReview, getFilterOptions }));
+vi.mock("@/lib/api", async (original) => ({ ...await original<typeof import("@/lib/api")>(), refetchAll }));
 
 function transaction(id: string): CategorizationReviewRow {
   return {
@@ -30,7 +29,7 @@ function transaction(id: string): CategorizationReviewRow {
 }
 const first = transaction("synthetic:shopping/one:complete-id");
 const second = transaction("synthetic:shopping/two:complete-id");
-const props = { transactions: [first, second], total: 2, page: 1, pageSize: 50, categories: ["Shopping", "Groceries"], canEdit: true };
+const props = { transactions: [first, second], total: 2, page: 1, pageSize: 50, categories: ["Shopping", "Groceries"] };
 
 describe("categorization review", () => {
   let root: Root | undefined;
@@ -39,15 +38,13 @@ describe("categorization review", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     container = document.createElement("div");
     document.body.append(container);
-    canShare.mockResolvedValue(true);
-    getFilterOptions.mockResolvedValue({ institutions: ["Example Bank"], categories: ["Shopping"], accounts: ["Everyday"], merchants: [] });
-    getCategorizationReview.mockResolvedValue({ data: [], total: 0, page: 1, pageSize: 50 });
     currentParams.value = "institutions=Example+Bank&accounts=Everyday&search=sample&categories=Shopping";
   });
   afterEach(async () => {
     await act(async () => root?.unmount());
     root = undefined;
     container.remove();
+    await mutate(() => true, undefined, { revalidate: false });
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -82,20 +79,20 @@ describe("categorization review", () => {
     await act(async () => { finishFirst(new Response("{}")); await firstSave; });
     const bodies = fetch.mock.calls.map((call) => JSON.parse(call[1].body));
     expect(bodies).toEqual([first, second].map((txn) => ({ id: `category-review:${txn.transaction_id}`, transaction_id: txn.transaction_id, category: "Shopping", subcategory: "Household" })));
-    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(refetchAll).toHaveBeenCalledTimes(2);
     expect(container.querySelectorAll("article")).toHaveLength(0);
     expect(container.querySelector('[role="status"]')?.textContent).toContain("continue reviewing");
-    expect(container.textContent).toContain("ledgerlift enrich --force");
+    expect(container.textContent).toContain("update by themselves");
   });
 
   it("keeps a failed save visible and retries with the same exact override ID", async () => {
-    const fetch = vi.fn().mockResolvedValueOnce(new Response("error", { status: 500 })).mockResolvedValueOnce(new Response("{}"));
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ error: { code: "internal_error", message: "synthetic" } }, { status: 500 })).mockResolvedValueOnce(new Response("{}"));
     vi.stubGlobal("fetch", fetch);
     await mount();
     await act(async () => { button("Confirm category").click(); });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("try again");
     expect(container.querySelectorAll("article")).toHaveLength(2);
-    expect(refresh).not.toHaveBeenCalled();
+    expect(refetchAll).not.toHaveBeenCalled();
     await act(async () => { button("Confirm category").click(); });
     expect(fetch.mock.calls[0][1].body).toBe(fetch.mock.calls[1][1].body);
     expect(JSON.parse(fetch.mock.calls[1][1].body).id).toBe(`category-review:${first.transaction_id}`);
@@ -128,18 +125,6 @@ describe("categorization review", () => {
     expect(card.querySelector("details")?.textContent).toContain(first.transaction_id);
   });
 
-  it("hides all write controls for shared sessions and hydrates without browser-derived state", async () => {
-    const element = <CategorizationReviewList {...props} canEdit={false} />;
-    container.innerHTML = renderToString(element);
-    const errors: unknown[] = [];
-    await act(async () => { root = hydrateRoot(container, element, { onRecoverableError: (error) => errors.push(error) }); });
-    expect(errors).toEqual([]);
-    expect(container.textContent).toContain("Read-only shared view");
-    expect(button("Confirm category")).toBeUndefined();
-    expect(button("Change category")).toBeUndefined();
-    expect(container.querySelector("form")).toBeNull();
-  });
-
   it("preserves active URL filters in 50-row pagination", async () => {
     await mount(<CategorizationReviewList {...props} total={105} page={2} />);
     const links = [...container.querySelectorAll<HTMLAnchorElement>('nav a')];
@@ -155,11 +140,17 @@ describe("categorization review", () => {
     expect(container.textContent).toContain("up to 50 per page");
   });
 
-  it("uses standard validated URL filters, rejects invalid page numbers and resets page when searching", async () => {
+  it("asks the API for the page's URL filters and resets the page when searching", async () => {
     currentParams.value = "search=sample&page=2&accounts=Everyday";
-    const page = await CategorizationPage({ searchParams: Promise.resolve({ search: "sample", accounts: "Everyday", page: "1.5" }) });
-    expect(getCategorizationReview).toHaveBeenCalledWith({ search: "sample", accounts: ["Everyday"] }, 1, 50);
-    await mount(page);
+    const fetch = vi.fn(async (path: string) => Response.json(
+      path.startsWith("/api/filter-options") ? { institutions: ["Example Bank"], categories: ["Shopping"], accounts: ["Everyday"], merchants: [] }
+        : path.startsWith("/api/status") ? { refreshing: false, refreshes: 0, error: null }
+          : { data: [], total: 0, page: 1, pageSize: 50 },
+    ));
+    vi.stubGlobal("fetch", fetch);
+    await mount(<CategorizationPage />);
+    expect(fetch.mock.calls.map(([path]) => path)).toContain("/api/review/categorization?search=sample&page=2&accounts=Everyday");
+    expect(container.textContent).toContain("No transactions to review in this view");
     const search = container.querySelector<HTMLInputElement>('input[placeholder="Search..."]')!;
     await setInput(search, "another sample");
     await act(async () => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
@@ -167,18 +158,5 @@ describe("categorization review", () => {
     expect(params.get("search")).toBe("another sample");
     expect(params.get("accounts")).toBe("Everyday");
     expect(params.has("page")).toBe(false);
-  });
-
-  it("distinguishes an empty review from a failed ledger read and passes share auth to write controls", async () => {
-    canShare.mockResolvedValue(false);
-    const empty = renderToStaticMarkup(await CategorizationPage({ searchParams: Promise.resolve({}) }));
-    expect(empty).toContain("No transactions to review in this view");
-    expect(empty).toContain("Read-only shared view");
-    expect(empty).not.toContain('role="alert"');
-    getCategorizationReview.mockRejectedValueOnce(new Error("synthetic database unavailable"));
-    const error = renderToStaticMarkup(await CategorizationPage({ searchParams: Promise.resolve({}) }));
-    expect(error).toContain('role="alert"');
-    expect(error).toContain("Categorization review could not be loaded");
-    expect(error).not.toContain("No transactions to review");
   });
 });

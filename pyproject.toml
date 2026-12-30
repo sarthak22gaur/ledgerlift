@@ -24,6 +24,7 @@ ledgerlift = "ledgerlift.cli:cli"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ledgerlift"]
+artifacts = ["src/ledgerlift/ui/**"]  # built, so not in git
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

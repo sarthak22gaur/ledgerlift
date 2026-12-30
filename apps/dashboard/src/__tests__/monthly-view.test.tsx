@@ -6,14 +6,10 @@ import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import MonthlyControls from "@/components/monthly/monthly-controls";
 import MonthlyView from "@/components/monthly/monthly-view";
-import MonthlyPage from "@/app/monthly/page";
 import type { MonthlyOverview } from "@/server/data/types";
 
-const { push, getMonthlyOverview, getFilterOptions } = vi.hoisted(() => ({ push: vi.fn(), getMonthlyOverview: vi.fn(), getFilterOptions: vi.fn() }));
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
-vi.mock("@/components/layout/app-shell", () => ({ default: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
-vi.mock("@/server/auth/can-share", () => ({ canShare: async () => false }));
-vi.mock("@/server/data/repository", () => ({ getMonthlyOverview, getFilterOptions }));
 
 const fixture: MonthlyOverview = {
   month: "2026-11", startDate: "2026-11-01", endDate: "2026-11-30",
@@ -77,15 +73,6 @@ describe("monthly spending presentation", () => {
     expect(element.textContent).toContain("No imported transactions for November 2026");
     expect(element.textContent).toContain("does not establish zero spending");
     expect(element.textContent).not.toContain("Net cashflow");
-  });
-
-  it("renders a database failure as an error rather than a no-data month", async () => {
-    getMonthlyOverview.mockRejectedValueOnce(new Error("synthetic unavailable database"));
-    getFilterOptions.mockResolvedValueOnce({ institutions: [], accounts: [], categories: [], merchants: [] });
-    const html = renderToStaticMarkup(await MonthlyPage({ searchParams: Promise.resolve({ month: "2026-11" }) }));
-    expect(html).toContain('role="alert"');
-    expect(html).toContain("Monthly overview could not be loaded");
-    expect(html).not.toContain("No imported transactions");
   });
 });
 

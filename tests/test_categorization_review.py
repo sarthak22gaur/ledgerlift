@@ -48,7 +48,7 @@ def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, paths, monk
 
     for row, (category, subcategory) in zip(original, decisions):
         override_id = f"category-review:{row['transaction_id']}"
-        # This is the record format written by the existing dashboard API.
+        # This is the record format the app writes.
         conn.execute(
             "INSERT INTO category_overrides(id, transaction_id, category, subcategory) VALUES(?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET category=excluded.category, subcategory=excluded.subcategory",

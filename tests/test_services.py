@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from ledgerlift import pipeline, store
-from ledgerlift.demo import CHASE_CARD, Entry, build_ledger
+from ledgerlift.demo import AMEX_CARD, CHASE_CARD, Entry, build_ledger
 from ledgerlift.services import reads, rules
 from ledgerlift.services.coverage import group_months
 from ledgerlift.services.unresolved import unresolved_groups, write_unresolved_csv
@@ -36,8 +36,8 @@ def _meta(conn) -> dict[str, str]:
     return dict(conn.execute("SELECT key, value FROM pipeline_meta").fetchall())
 
 
-def _dashboard_edit(conn) -> None:
-    """What the dashboard does: change a rule, then set the flag it knows about."""
+def _edit_by_hand(conn) -> None:
+    """Change a rule with SQL, without raising the revision."""
     with conn:
         conn.execute("UPDATE merchant_rules SET category = 'Second'")
     with conn:
@@ -49,7 +49,7 @@ def _service_edit(conn) -> None:
     rules.save_merchant_rule(conn, _rule("Second", rule_id))
 
 
-@pytest.mark.parametrize("edit", [_service_edit, _dashboard_edit])
+@pytest.mark.parametrize("edit", [_service_edit, _edit_by_hand])
 @pytest.mark.parametrize("already_pending", [True, False])
 def test_a_rule_edited_during_enrichment_is_not_lost(ledger, paths, monkeypatch, edit, already_pending) -> None:
     db, conn = ledger
@@ -88,6 +88,40 @@ def test_a_failed_run_leaves_the_edit_pending(ledger, paths, monkeypatch) -> Non
     with pytest.raises(ZeroDivisionError):
         pipeline.enrich_all(conn, paths, force=True)
     assert _meta(conn)["enrichment_dirty"] == "1" and "enriched_revision" not in _meta(conn)
+
+
+def test_runs_that_leave_files_out_keep_the_edit_pending(tmp_path: Path, paths) -> None:
+    db = tmp_path / "ledger.sqlite"
+    build_ledger(db, [
+        Entry(CHASE_CARD, date(2025, 1, 3), -5.0, "SYNTHETIC SHOP"),
+        Entry(AMEX_CARD, date(2025, 1, 3), -7.5, "SYNTHETIC SHOP"),
+    ])
+    conn = store.get_connection(db)
+
+    def categories() -> set[tuple[str, str]]:
+        rows = store.list_transactions(conn)
+        return {(row["institution"], row["category_normalized"]) for row in rows}
+
+    pipeline.enrich_all(conn, paths)
+    rules.save_merchant_rule(conn, _rule("First"))
+    pipeline.enrich_all(conn, paths, institution="chase")
+    assert categories() == {("chase", "First"), ("amex", "Uncategorized")}
+    assert store.rules_pending(conn)
+
+    counts = pipeline.enrich_all(conn, paths)  # without force
+    assert counts["files"] == 2 and counts["skipped"] == 0
+    assert categories() == {("chase", "First"), ("amex", "First")}
+    assert not store.rules_pending(conn)
+    assert pipeline.enrich_all(conn, paths)["skipped"] == 2
+
+
+def test_rules_reach_a_file_whose_latest_read_failed(ledger, paths) -> None:
+    _, conn = ledger
+    with conn:
+        conn.execute("UPDATE source_files SET parse_status = 'failed'")
+    rules.save_merchant_rule(conn, _rule("First"))
+    pipeline.enrich_all(conn, paths)
+    assert {row["category_normalized"] for row in store.list_transactions(conn)} == {"First"}
 
 
 def test_deleting_nothing_does_not_ask_for_a_rerun(ledger) -> None:

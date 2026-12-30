@@ -53,19 +53,48 @@ def setup_logging(paths: Paths, verbose: bool = False, quiet: bool = False) -> N
     root_logger.addHandler(file_handler)
 
 
-@click.group()
+@click.group(invoke_without_command=True)
 @click.version_option(version=__version__)
 @click.option("-v", "--verbose", is_flag=True, help="Enable verbose logging")
 @click.option("-q", "--quiet", is_flag=True, help="Only show warnings and errors")
 @click.pass_context
 def cli(ctx: click.Context, verbose: bool, quiet: bool) -> None:
-    """LedgerLift: Parse personal financial statements into a canonical ledger."""
+    """LedgerLift: Parse personal financial statements into a canonical ledger.
+
+    Without a command, this opens the app in your browser.
+    """
     from ledgerlift.backup import recover
 
     paths = resolve_paths()
     recover(paths)  # before setup_logging creates folders
-    setup_logging(paths, verbose, quiet)
+    setup_logging(paths, verbose, quiet or ctx.invoked_subcommand in (None, "app"))
     ctx.obj = paths
+    if ctx.invoked_subcommand is None:
+        ctx.invoke(app)
+
+
+@cli.command()
+@click.option(
+    "--port", type=click.IntRange(0, 65535), default=None,
+    help="Port to use. Defaults to 8437, or the next free one. 0 picks any free one.",
+)
+@click.option("--no-browser", is_flag=True, help="Only start the app, without opening it.")
+@click.pass_obj
+def app(paths: Paths, port: int | None, no_browser: bool) -> None:
+    """Open the app in your browser. It runs until you press Ctrl+C."""
+    from ledgerlift.server import launch
+    from ledgerlift.server.ui import NOT_BUILT, is_built
+
+    if not is_built():
+        if not no_browser:
+            raise click.ClickException(NOT_BUILT)
+        click.echo(f"{NOT_BUILT}\n\nStarting without it.", err=True)
+    try:
+        launch(paths, port, browser=not no_browser)
+    except KeyboardInterrupt:  # Ctrl+C is how the app is closed
+        pass
+    except (LedgerInUseError, SchemaError, yaml.YAMLError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def _reserve_ledger(paths: Paths) -> None:

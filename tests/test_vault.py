@@ -680,6 +680,43 @@ def test_deleted_overrides_stay_deleted(vault: Path) -> None:
         assert yaml.safe_load((vault / name).read_text()) == {"overrides": []}
 
 
+def test_an_interrupted_vault_export_leaves_complete_files(vault: Path, monkeypatch) -> None:
+    from ledgerlift import store
+
+    conn = store.get_connection(store.init_db())
+    store._write_vault_yamls(conn, vault)
+    files = sorted(vault.glob("*.yaml"))
+    assert len(files) == 6
+    former = {file: (file.read_bytes(), file.stat().st_mtime_ns, file.stat().st_ino) for file in files}
+    merchants, categories = vault / "merchants.yaml", vault / "categories.yaml"
+    merchants.chmod(0o600)
+
+    def current() -> dict:
+        return {file: (file.read_bytes(), file.stat().st_mtime_ns, file.stat().st_ino) for file in files}
+
+    store._write_vault_yamls(conn, vault)
+    assert current() == former  # unchanged content is not written again
+
+    conn.execute("UPDATE merchant_rules SET canonical_merchant = 'Renamed' WHERE source = 'user'")
+    conn.execute("UPDATE category_rules SET assign_category = 'Renamed' WHERE source = 'user'")
+    replace = store.os.replace
+
+    def stop_at_categories(source: Path, target: Path) -> None:
+        if Path(target).name == categories.name:
+            raise KeyboardInterrupt
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.os, "replace", stop_at_categories)
+        with pytest.raises(KeyboardInterrupt):
+            store._write_vault_yamls(conn, vault)
+    assert "Renamed" in merchants.read_text() and merchants.stat().st_mode & 0o777 == 0o600
+    assert categories.read_bytes() == former[categories][0]
+
+    store._write_vault_yamls(conn, vault)
+    assert "Renamed" in categories.read_text() and not list(vault.glob("*.partial"))
+
+
 @pytest.mark.parametrize("broken", ["category_overrides.yaml", "accounts.yaml"])
 def test_failed_first_vault_import_is_retried(vault: Path, broken: str) -> None:
     from click.testing import CliRunner

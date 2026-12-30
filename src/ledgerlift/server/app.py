@@ -1,12 +1,12 @@
-"""The JSON API over one ledger."""
+"""The web app over one ledger: the JSON API and the built pages."""
 
 from __future__ import annotations
 
 import logging
 import re
 import sqlite3
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, closing
 from threading import Lock
 from typing import Any
 
@@ -17,11 +17,13 @@ from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import Mount, Route
 
 from ledgerlift.paths import Paths
 from ledgerlift.server.addresses import AddressGuard, error_response
 from ledgerlift.server.settings import Settings, SettingsError
+from ledgerlift.server.ui import pages
+from ledgerlift.server.worker import Refresher
 from ledgerlift.services import reads, rules
 from ledgerlift.services.coverage import coverage_report
 from ledgerlift.services.filters import (
@@ -31,7 +33,7 @@ from ledgerlift.services.filters import (
     parse_page,
 )
 from ledgerlift.services.statements import list_statements
-from ledgerlift.store import get_connection
+from ledgerlift.store import get_connection, rules_pending
 
 logger = logging.getLogger(__name__)
 
@@ -144,29 +146,30 @@ def _impact(column: str, param: str, prefix: str = "") -> Read:
     return read
 
 
+# Paths are below /api.
 READS: dict[str, Read] = {
-    "/api/overview": _overview,
-    "/api/monthly": _monthly,
-    "/api/transactions": _transactions,
-    "/api/categories": lambda conn, params: reads.category_breakdown(conn, parse_filters(params)),
-    "/api/merchants": _merchants,
-    "/api/accounts": lambda conn, params: reads.account_summary(conn, parse_filters(params)),
-    "/api/calendar": _calendar,
-    "/api/review/categorization": lambda conn, params: reads.categorization_review(
+    "/overview": _overview,
+    "/monthly": _monthly,
+    "/transactions": _transactions,
+    "/categories": lambda conn, params: reads.category_breakdown(conn, parse_filters(params)),
+    "/merchants": _merchants,
+    "/accounts": lambda conn, params: reads.account_summary(conn, parse_filters(params)),
+    "/calendar": _calendar,
+    "/review/categorization": lambda conn, params: reads.categorization_review(
         conn, parse_filters(params), parse_page(params.get("page"))
     ),
-    "/api/review/unresolved": lambda conn, params: reads.unresolved_transactions(
+    "/review/unresolved": lambda conn, params: reads.unresolved_transactions(
         conn, parse_filters(params), parse_page(params.get("page"))
     ),
-    "/api/review/transfers": _review_transfers,
-    "/api/filter-options": lambda conn, params: reads.filter_options(conn),
-    "/api/statements": lambda conn, params: list_statements(conn),
-    "/api/coverage": lambda conn, params: coverage_report(conn),
-    "/api/rules": _rules,
-    "/api/rules/merchants/impact": _impact("merchant_rule_id", "rule_label"),
-    "/api/rules/categories/impact": _impact("category_rule_id", "rule_label"),
-    "/api/rules/merchant-overrides/impact": _impact("merchant_rule_id", "id", "override:"),
-    "/api/rules/category-overrides/impact": _impact("category_rule_id", "id", "override:"),
+    "/review/transfers": _review_transfers,
+    "/filter-options": lambda conn, params: reads.filter_options(conn),
+    "/statements": lambda conn, params: list_statements(conn),
+    "/coverage": lambda conn, params: coverage_report(conn),
+    "/rules": _rules,
+    "/rules/merchants/impact": _impact("merchant_rule_id", "rule_label"),
+    "/rules/categories/impact": _impact("category_rule_id", "rule_label"),
+    "/rules/merchant-overrides/impact": _impact("merchant_rule_id", "id", "override:"),
+    "/rules/category-overrides/impact": _impact("category_rule_id", "id", "override:"),
 }
 
 
@@ -189,29 +192,29 @@ def _rule_id(params: Params) -> int:
 
 Save = Callable[[sqlite3.Connection, Any], Any]
 
-# Path -> (key of the saved list in the response, body, save, delete).
+# Path below /api -> (key of the saved list in the response, body, save, delete).
 RULE_CHANGES: dict[str, tuple[str, type[BaseModel], Save, Read]] = {
-    "/api/rules/merchants": (
+    "/rules/merchants": (
         "rules", rules.MerchantRuleEntry, rules.save_merchant_rule,
         lambda conn, params: rules.delete_merchant_rule(conn, _rule_id(params)),
     ),
-    "/api/rules/categories": (
+    "/rules/categories": (
         "rules", rules.CategoryRuleEntry, rules.save_category_rule,
         lambda conn, params: rules.delete_category_rule(conn, _rule_id(params)),
     ),
-    "/api/rules/merchant-overrides": (
+    "/rules/merchant-overrides": (
         "overrides", rules.OverrideEntry, rules.save_merchant_override,
         lambda conn, params: {
             "overrides": rules.delete_merchant_override(conn, _required(params, "id"))
         },
     ),
-    "/api/rules/category-overrides": (
+    "/rules/category-overrides": (
         "overrides", rules.OverrideEntry, rules.save_category_override,
         lambda conn, params: {
             "overrides": rules.delete_category_override(conn, _required(params, "id"))
         },
     ),
-    "/api/rules/accounts": (
+    "/rules/accounts": (
         "accounts", rules.AccountEntry, rules.save_account,
         lambda conn, params: {
             "accounts": rules.delete_account(
@@ -219,7 +222,7 @@ RULE_CHANGES: dict[str, tuple[str, type[BaseModel], Save, Read]] = {
             )
         },
     ),
-    "/api/rules/counterparties": (
+    "/rules/counterparties": (
         "counterparties", rules.CounterpartyEntry, rules.save_counterparty,
         lambda conn, params: {
             "counterparties": rules.delete_counterparty(conn, _required(params, "name"))
@@ -272,12 +275,19 @@ def _handle_unexpected(request: Request, exc: Exception) -> Response:
 
 
 def create_app(paths: Paths, port: int) -> Starlette:
-    """Build the API for a ledger that init_db has already prepared.
+    """Build the app for a ledger that init_db has already prepared.
 
     `port` is the one the server listens on. It is part of the addresses to accept.
     """
     settings = Settings(paths.settings)
     write_lock = Lock()  # held for one short write at a time
+    refresher = Refresher(paths)
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        await run_in_threadpool(refresher.start)
+        yield
+        await run_in_threadpool(refresher.stop)
 
     def reading(read: Read) -> Callable:
         def endpoint(request: Request) -> Response:
@@ -286,25 +296,30 @@ def create_app(paths: Paths, port: int) -> Starlette:
 
         return endpoint
 
+    def changing_rules(change: Callable[[sqlite3.Connection], Any]) -> Any:
+        with write_lock, closing(get_connection(paths.db)) as conn:
+            result = change(conn)
+            if rules_pending(conn):
+                refresher.request()
+        return result
+
     def saving(key: str, model: type[BaseModel], save: Save) -> Callable:
         async def endpoint(request: Request) -> Response:
             entry = _parse(model, await request.body())
-
-            def work() -> Any:
-                with write_lock, closing(get_connection(paths.db)) as conn:
-                    return save(conn, entry)
-
-            return JSONResponse({key: await run_in_threadpool(work)})
+            saved = await run_in_threadpool(changing_rules, lambda conn: save(conn, entry))
+            return JSONResponse({key: saved})
 
         return endpoint
 
     def deleting(delete: Read) -> Callable:
         def endpoint(request: Request) -> Response:
             params = first_values(request.query_params.multi_items())
-            with write_lock, closing(get_connection(paths.db)) as conn:
-                return JSONResponse(delete(conn, params))
+            return JSONResponse(changing_rules(lambda conn: delete(conn, params)))
 
         return endpoint
+
+    def get_status(request: Request) -> Response:
+        return JSONResponse(refresher.status())
 
     def get_settings(request: Request) -> Response:
         return JSONResponse({"allowed_addresses": settings.allowed_addresses()})
@@ -325,11 +340,13 @@ def create_app(paths: Paths, port: int) -> Starlette:
     for path, (key, model, save, delete) in RULE_CHANGES.items():
         routes.append(Route(path, saving(key, model, save), methods=["POST"]))
         routes.append(Route(path, deleting(delete), methods=["DELETE"]))
-    routes.append(Route("/api/settings", get_settings, methods=["GET"]))
-    routes.append(Route("/api/settings", put_settings, methods=["PUT"]))
+    routes.append(Route("/status", get_status, methods=["GET"]))
+    routes.append(Route("/settings", get_settings, methods=["GET"]))
+    routes.append(Route("/settings", put_settings, methods=["PUT"]))
 
     return Starlette(
-        routes=routes,
+        routes=[Mount("/api", routes=routes), Mount("/", app=pages())],
+        lifespan=lifespan,
         middleware=[Middleware(AddressGuard, port=port, settings=settings)],
         exception_handlers={
             HTTPException: _handle_http_error,

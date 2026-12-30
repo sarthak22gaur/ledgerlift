@@ -10,9 +10,11 @@ Conventions specific to the `src/ledgerlift/` Python pipeline. For repo-wide ori
 ## Enrichment Order (do not reorder without cause)
 
 `enrich/engine.py` `RuleEngine` applies, in sequence:
-manual overrides → merchant rules → category rules → source category map → type fallback → default "Uncategorized" → fuzzy merchant match → heuristic merchant fallback → transfer/payment detection.
+manual overrides → merchant rules → fuzzy merchant match or heuristic merchant fallback → category rules → source category map → type fallback → the fuzzy match's category → default "Uncategorized" → transfer/payment detection.
 
-Preserve explicit overrides. The default Uncategorized category is provisional and fuzzy matching can fill an unresolved category. Fuzzy matching uses rapidfuzz `token_set_ratio` over `clean_for_matching()` output (`enrich/text_cleaning.py`).
+Each run starts from the imported fields and the current rules. Results of an earlier run must not affect it.
+
+Preserve explicit overrides. A fuzzy match's category is used only when nothing else resolved one. Rules with equal priority apply user rules first, then in `rule_id` order (`store.RULE_ORDER`). Fuzzy matching uses rapidfuzz `token_set_ratio` over `clean_for_matching()` output (`enrich/text_cleaning.py`).
 
 ## Transfer Matching & Net Filtering
 
@@ -31,7 +33,7 @@ Preserve explicit overrides. The default Uncategorized category is provisional a
 
 ## Storage (SQLite, single source of truth)
 
-The pipeline reads and writes SQLite directly. `store.py` owns the connection, schema init/migration, and vault import/export; DDL lives in `schema.sql` (schema version 3, tracked in `schema_versions`). DB path resolves via `store.py:resolve_db_path` (explicit arg → `$LEDGERLIFT_DB` → `$LEDGERLIFT_VAULT/ledgerlift.sqlite` → `data/state/ledgerlift.sqlite`). Bump the version in both `store.py` and the dashboard `db.ts` when DDL changes. SQLite has no boolean type — flags are `INTEGER` 0/1, confidences `REAL`.
+The pipeline reads and writes SQLite directly. `store.py` owns the connection, schema init/migration, and vault import/export; DDL lives in `schema.sql` (version tracked in `schema_versions`). Paths resolve in `paths.py`. When DDL changes, bump `CURRENT_SCHEMA_VERSION` in `migrations.py` and add a step there. SQLite has no boolean type — flags are `INTEGER` 0/1, confidences `REAL`.
 
 ## Conventions
 

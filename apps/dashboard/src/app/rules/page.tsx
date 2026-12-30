@@ -1,38 +1,12 @@
-import AppShell from "@/components/layout/app-shell";
-import { canShare } from "@/server/auth/can-share";
-import {
-  listMerchantRules,
-  listCategoryRules,
-  listMerchantOverrides,
-  listCategoryOverrides,
-  listAccounts,
-  listCounterparties,
-} from "@/server/rules/repository";
-import RulesEditor from "./rules-editor";
+"use client";
 
-export default async function RulesPage() {
-  const showShare = await canShare();
+import DataPage from "@/components/layout/data-page";
+import RulesEditor, { type RulesData } from "./rules-editor";
 
-  const [merchantRules, categoryRules, merchantOverrides, categoryOverrides, accounts, counterparties] =
-    await Promise.all([
-      listMerchantRules(),
-      listCategoryRules(),
-      listMerchantOverrides(),
-      listCategoryOverrides(),
-      listAccounts(),
-      listCounterparties(),
-    ]);
-
+export default function RulesPage() {
   return (
-    <AppShell canShare={showShare} pageTitle="Rules">
-      <RulesEditor
-        merchantRules={merchantRules}
-        categoryRules={categoryRules}
-        merchantOverrides={merchantOverrides}
-        categoryOverrides={categoryOverrides}
-        accounts={accounts}
-        counterparties={counterparties}
-      />
-    </AppShell>
+    <DataPage<RulesData> title="Rules" path="/api/rules" worksWithoutTransactions>
+      {(rules) => <RulesEditor {...rules} />}
+    </DataPage>
   );
 }

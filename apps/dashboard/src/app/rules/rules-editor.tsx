@@ -1,10 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Pencil, Trash2, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { CopyButton } from "@/components/rules/copy-button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
   Table,
@@ -35,10 +33,11 @@ import type {
   CategoryRuleEntry,
   OverrideEntry,
   AccountMappingEntry,
+  MerchantRuleWithSource,
+  CategoryRuleWithSource,
 } from "@/lib/schemas";
-import type { MerchantRuleWithSource, CategoryRuleWithSource } from "@/server/rules/repository";
 
-type Props = {
+export type RulesData = {
   merchantRules: MerchantRuleWithSource[];
   categoryRules: CategoryRuleWithSource[];
   merchantOverrides: OverrideEntry[];
@@ -69,13 +68,17 @@ function whenSummary(rule: CategoryRuleEntry): string {
   return parts.join(", ") || "—";
 }
 
-function groupByLabel<T extends { id: string; priority: number; rule_id: number }>(
+/** Saving changes your own rule in place. A base rule stays, and your version is added to it. */
+function editable<T extends { rule_id?: number; source: "base" | "user" }>(rule: T): T {
+  return rule.source === "base" ? { ...rule, rule_id: undefined } : rule;
+}
+
+function groupByLabel<T extends { id: string; priority: number }>(
   rules: T[]
 ): Array<{ rule: T; isContinuation: boolean; isLastInGroup: boolean }> {
   const sorted = [...rules].sort((a, b) => {
     if (a.id !== b.id) return a.id.localeCompare(b.id);
-    if (b.priority !== a.priority) return b.priority - a.priority;
-    return a.rule_id - b.rule_id;
+    return b.priority - a.priority; // equal ones stay in the order they apply
   });
   return sorted.map((rule, i) => ({
     rule,
@@ -85,8 +88,6 @@ function groupByLabel<T extends { id: string; priority: number; rule_id: number 
 }
 
 function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
-  const router = useRouter();
-
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -152,7 +153,7 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
                 <TableCell className="py-2.5">
                   <div className="flex items-center gap-1">
                     <CreateRuleDialog
-                      mode={{ kind: "merchant-rule", initial: rule }}
+                      mode={{ kind: "merchant-rule", initial: editable(rule) }}
                       trigger={
                         <Button size="sm" variant="ghost" className="h-7 w-7 p-0">
                           <Pencil className="h-3.5 w-3.5" />
@@ -184,7 +185,6 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
                         params={{ rule_id: String(rule.rule_id) }}
                         impactParams={{ rule_label: rule.id }}
                         title={`Delete merchant rule "${rule.id}"?`}
-                        onDeleted={() => router.refresh()}
                         trigger={
                           <Button
                             size="sm"
@@ -209,8 +209,6 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
 }
 
 function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
-  const router = useRouter();
-
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -276,7 +274,7 @@ function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
                 <TableCell className="py-2.5">
                   <div className="flex items-center gap-1">
                     <CreateRuleDialog
-                      mode={{ kind: "category-rule", initial: rule }}
+                      mode={{ kind: "category-rule", initial: editable(rule) }}
                       trigger={
                         <Button size="sm" variant="ghost" className="h-7 w-7 p-0">
                           <Pencil className="h-3.5 w-3.5" />
@@ -308,7 +306,6 @@ function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
                         params={{ rule_id: String(rule.rule_id) }}
                         impactParams={{ rule_label: rule.id }}
                         title={`Delete category rule "${rule.id}"?`}
-                        onDeleted={() => router.refresh()}
                         trigger={
                           <Button
                             size="sm"
@@ -341,7 +338,6 @@ function OverridesTab({
   merchantOverrides: OverrideEntry[];
   categoryOverrides: OverrideEntry[];
 }) {
-  const router = useRouter();
   const [subKind, setSubKind] = useState<OverridesKind>("merchant");
 
   const overrides = subKind === "merchant" ? merchantOverrides : categoryOverrides;
@@ -423,7 +419,6 @@ function OverridesTab({
                       impactEndpoint={impactEndpoint}
                       params={{ id: ov.id }}
                       title={`Delete override "${ov.id}"?`}
-                      onDeleted={() => router.refresh()}
                       trigger={
                         <Button
                           size="sm"
@@ -447,8 +442,6 @@ function OverridesTab({
 }
 
 function AccountsTab({ accounts }: { accounts: AccountMappingEntry[] }) {
-  const router = useRouter();
-
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -513,7 +506,6 @@ function AccountsTab({ accounts }: { accounts: AccountMappingEntry[] }) {
                         endpoint="/api/rules/accounts"
                         params={deleteParams}
                         title={`Delete account mapping "${acc.institution} / ${acc.account}"?`}
-                        onDeleted={() => router.refresh()}
                         trigger={
                           <Button
                             size="sm"
@@ -538,8 +530,6 @@ function AccountsTab({ accounts }: { accounts: AccountMappingEntry[] }) {
 }
 
 function CounterpartiesTab({ counterparties }: { counterparties: string[] }) {
-  const router = useRouter();
-
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -575,7 +565,6 @@ function CounterpartiesTab({ counterparties }: { counterparties: string[] }) {
                     endpoint="/api/rules/counterparties"
                     params={{ name }}
                     title={`Delete counterparty "${name}"?`}
-                    onDeleted={() => router.refresh()}
                     trigger={
                       <Button
                         size="sm"
@@ -597,21 +586,6 @@ function CounterpartiesTab({ counterparties }: { counterparties: string[] }) {
   );
 }
 
-const SEED_CMD = "ledgerlift e2e --force";
-
-function NoRulesBanner() {
-  return (
-    <div className="flex items-center gap-3 bg-amber-50 border-b border-amber-200 px-4 py-2 text-sm text-amber-800">
-      <span>
-        No rules seeded yet. Run{" "}
-        <code className="rounded bg-amber-100 px-1 font-mono text-xs">{SEED_CMD}</code>{" "}
-        to populate the base rule set.
-      </span>
-      <CopyButton text={SEED_CMD} />
-    </div>
-  );
-}
-
 export default function RulesEditor({
   merchantRules,
   categoryRules,
@@ -619,18 +593,9 @@ export default function RulesEditor({
   categoryOverrides,
   accounts,
   counterparties,
-}: Props) {
-  const allEmpty =
-    merchantRules.length === 0 &&
-    categoryRules.length === 0 &&
-    merchantOverrides.length === 0 &&
-    categoryOverrides.length === 0 &&
-    accounts.length === 0 &&
-    counterparties.length === 0;
-
+}: RulesData) {
   return (
     <div className="space-y-4">
-      {allEmpty && <NoRulesBanner />}
       <Tabs defaultValue="merchants">
         <div className="overflow-x-auto">
           <TabsList className="min-w-max">

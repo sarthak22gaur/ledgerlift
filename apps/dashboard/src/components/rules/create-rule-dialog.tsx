@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import {
   Dialog,
   DialogContent,
@@ -25,6 +24,7 @@ import type {
   OverrideEntry,
   AccountMappingEntry,
 } from "@/lib/schemas";
+import { postJson, refetchAll } from "@/lib/api";
 
 export type CreateRuleMode =
   | { kind: "merchant-rule"; initial?: Partial<MerchantRuleEntry> }
@@ -84,6 +84,7 @@ function MerchantRuleForm({
     e.preventDefault();
     const computedId = id.trim() || slugify(canonicalMerchant) || slugify(matchPattern);
     onSubmit({
+      ...(initial?.rule_id !== undefined ? { rule_id: initial.rule_id } : {}),
       id: computedId,
       priority: Number(priority) || 50,
       match: { type: matchType, pattern: matchPattern },
@@ -222,10 +223,16 @@ function CategoryRuleForm({
       .map((m) => m.trim())
       .filter(Boolean);
     const computedId = id.trim() || slugify(category) || `cat-rule-${Date.now()}`;
+    // Conditions this form has no fields for.
+    const { transaction_type, institution, account_name } = initial?.when ?? {};
     onSubmit({
+      ...(initial?.rule_id !== undefined ? { rule_id: initial.rule_id } : {}),
       id: computedId,
       priority: Number(priority) || 50,
       when: {
+        ...(transaction_type ? { transaction_type } : {}),
+        ...(institution ? { institution } : {}),
+        ...(account_name ? { account_name } : {}),
         ...(merchantList.length > 0 ? { merchant_normalized: merchantList } : {}),
         ...(descRegex ? { description_regex: descRegex } : {}),
         ...(direction ? { direction } : {}),
@@ -640,7 +647,6 @@ function apiEndpoint(kind: CreateRuleMode["kind"]): string {
 }
 
 export function CreateRuleDialog({ mode, trigger }: Props) {
-  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -654,18 +660,9 @@ export function CreateRuleDialog({ mode, trigger }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(apiEndpoint(mode.kind), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(data.error ?? `Server error ${res.status}`);
-        return;
-      }
+      await postJson(apiEndpoint(mode.kind), body);
       handleClose();
-      router.refresh();
+      void refetchAll();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unknown error");
     } finally {

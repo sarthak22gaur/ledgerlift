@@ -9,12 +9,15 @@ Conventions specific to `apps/dashboard/` (Next.js 16, React 19). For repo-wide 
 
 ## Data Layer
 
-- SQL is built by functions in `src/server/data/queries.ts`, executed via `repository.ts`. Do not inline SQL in components.
-- The row shape lives in `src/server/data/types.ts` and mirrors the `transactions` table in `src/ledgerlift/schema.sql` at the repo root. When the Python model/schema gains a column, add it here too.
-- DB connection in `src/server/data/db.ts` via `@libsql/client` — the dashboard opens the **same** SQLite file the pipeline writes. A `libsql://`/`https://` URL targets Turso; auth via `LIBSQL_AUTH_TOKEN`. `db-path.ts` resolves the path; `ensureSchema()` bootstraps tables from `schema.sql` on first connect and warns on schema-version mismatch (expected version 3).
+- The dashboard has no server of its own and never opens the database. Pages load JSON from the Python app through `DataPage` (`src/components/layout/data-page.tsx`) and the SWR hooks in `src/lib/api.ts`. `DataPage` handles loading, load failure, and an empty ledger, so a failure is never shown as missing data.
+- SQL is built in `src/ledgerlift/services/queries.py` and run by `reads.py`. Routes are in `src/ledgerlift/server/app.py`.
+- Response types live in `src/server/data/types.ts`. When a service returns a new field, add it there.
+- After a write, refetch with `refetchAll`. The app re-enriches in the background and `/api/status` reports it; `RefreshStatus` refetches when it finishes.
+- Pages are built once and shipped to everyone. Nothing may read the environment or a database at build time, or load from another host at run time.
 
 ## Cashflow and spending attribution
 
+These predicates are in `src/ledgerlift/services/queries.py`.
 - Total cashflow (overview, series, calendar) uses `NOT_INTERNAL_FLOW` to exclude matched pairs and internal sweeps. Preserve unpaired external flows, including unpaired card-payment debits. Orphan card-payment credits do not count as income.
 - Inbound reimbursements offset expenses. Outbound reimbursements count as expenses.
 - Category and merchant spending breakdowns use `NOT_DOUBLE_COUNTED`, which also excludes the Transfers and Credit Card Payment categories. Reuse the predicate that matches the metric.
@@ -22,15 +25,15 @@ Conventions specific to `apps/dashboard/` (Next.js 16, React 19). For repo-wide 
 
 ## Filters
 
-Filters are parsed from URL search params (`src/lib/filters.ts`) and passed to the relevant queries. New filterable dimensions go through this path, not per-component state.
+Filters live in URL search params. `src/lib/filters.ts` parses them for the page, and `src/ledgerlift/services/filters.py` for the API. New filterable dimensions go through both, not per-component state.
 
 ## Routes & Components
 
-- Routes: `src/app/` — `/`, `/transactions`, `/categories`, `/merchants`, `/accounts`, `/rules`, `/calendar`, `/monthly`, `/login`, `/review/unresolved`, `/review/transfers`, `/review/categorization`.
-- Server components by default; only opt into client components when interactivity requires it.
+- Routes: `src/app/` — `/`, `/transactions`, `/categories`, `/merchants`, `/accounts`, `/rules`, `/calendar`, `/monthly`, `/review/unresolved`, `/review/transfers`, `/review/categorization`.
+- Static export: no API routes, middleware, or server-side `searchParams`.
 - Charts use ECharts (`echarts-for-react`); UI uses shadcn/ui + Tailwind 4.
 
 ## Conventions
 
 - TypeScript strict. Validate external/query input with zod (`src/lib/schemas.ts`).
-- Dev server runs on port 4005 (`npm run dev`); tests via `vitest run`; lint via `eslint`.
+- `npm run dev` runs on port 4005 and passes `/api` to a running `ledgerlift app` (see `CONTRIBUTING.md`); tests via `vitest run`; lint via `eslint`.

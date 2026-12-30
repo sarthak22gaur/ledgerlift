@@ -47,7 +47,7 @@ def _table_shapes(conn: sqlite3.Connection) -> dict[str, list[tuple]]:
 def read_version(conn: sqlite3.Connection) -> int | None:
     """Return the schema version, or None for a database with no tables.
 
-    The dashboard can create the tables without recording a version, so an
+    Earlier dashboards could create the tables without recording a version, so an
     unversioned database with exactly the version 3 tables counts as version 3.
     """
     shapes = _table_shapes(conn)

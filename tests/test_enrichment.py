@@ -319,6 +319,18 @@ class TestCategoryRules:
 # --- Override tests ---
 
 
+def test_a_category_rule_can_name_a_merchant_that_no_rule_matched() -> None:
+    engine = RuleEngine(
+        _merchant_rules_raw=[], _merchant_overrides_raw=[], _category_overrides_raw=[],
+        _internal_counterparties=set(),
+        _category_rules_raw=[
+            {"id": "noodles", "when": {"merchant_normalized": ["Noodle House"]}, "assign": {"category": "Dining"}}
+        ],
+    )
+    first = engine.enrich(_make_txn("NOODLE HOUSE"))
+    assert (first.merchant_normalized, first.category_normalized) == ("Noodle House", "Dining")
+
+
 class TestOverrides:
     @pytest.fixture
     def engine(self, tmp_path: Path) -> RuleEngine:

@@ -7,12 +7,20 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
-from ledgerlift.store import mark_rules_changed
+from ledgerlift.store import RULE_ORDER, mark_rules_changed
 
 Row = dict[str, Any]
 
@@ -25,7 +33,17 @@ def _whole_number(value: Any) -> Any:
     return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
+def _regex(pattern: str) -> str:
+    """Reject what the rule engine could not use. It would skip the rule or fail."""
+    try:
+        re.compile(pattern, re.IGNORECASE)
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise ValueError(f"This is not a valid regular expression: {exc}") from exc
+    return pattern
+
+
 Text = Annotated[str, Field(min_length=1)]
+Regex = Annotated[str, AfterValidator(_regex)]
 Integer = Annotated[int, BeforeValidator(_whole_number), Field(ge=-_MAX_INTEGER, le=_MAX_INTEGER)]
 
 
@@ -38,6 +56,12 @@ class _Entry(BaseModel):
 class MerchantMatch(_Entry):
     type: Literal["regex", "contains", "prefix", "exact"]
     pattern: Text
+
+    @model_validator(mode="after")
+    def _has_a_usable_pattern(self) -> MerchantMatch:
+        if self.type == "regex":
+            _regex(self.pattern)
+        return self
 
 
 class MerchantRuleEntry(_Entry):
@@ -52,7 +76,7 @@ class MerchantRuleEntry(_Entry):
 
 class CategoryWhen(_Entry):
     merchant_normalized: list[str] = None
-    description_regex: str = None
+    description_regex: Regex = None
     transaction_type: list[str] = None
     direction: Literal["debit", "credit"] = None
     institution: str = None
@@ -75,7 +99,7 @@ class CategoryRuleEntry(_Entry):
 
 class OverrideEntry(_Entry):
     id: Text
-    pattern: str = None
+    pattern: Regex = None
     transaction_id: str = None
     merchant: str = None
     category: str = None
@@ -128,11 +152,11 @@ def _delete_rule(conn: sqlite3.Connection, table: str, rule_id: int) -> bool:
 
 def list_merchant_rules(conn: sqlite3.Connection) -> list[Row]:
     rows = conn.execute(
-        """
+        f"""
         SELECT rule_id, id, priority, match_type, match_pattern, canonical_merchant,
                category, subcategory, source
         FROM merchant_rules
-        ORDER BY priority DESC, rule_id ASC
+        ORDER BY {RULE_ORDER}
         """
     )
     return [
@@ -206,12 +230,12 @@ def _to_json(value: list[str] | None) -> str | None:
 
 def list_category_rules(conn: sqlite3.Connection) -> list[Row]:
     rows = conn.execute(
-        """
+        f"""
         SELECT rule_id, id, priority, when_merchant_normalized, when_description_regex,
                when_transaction_type, when_direction, when_institution, when_account_name,
                assign_category, assign_subcategory, assign_confidence, source
         FROM category_rules
-        ORDER BY priority DESC, rule_id ASC
+        ORDER BY {RULE_ORDER}
         """
     )
     return [
