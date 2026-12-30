@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from ledgerlift.models import (
     CanonicalTransaction,
@@ -18,6 +19,9 @@ from ledgerlift.models import (
 from ledgerlift.utils.dates import date_in_statement, parse_transaction_date
 from ledgerlift.utils.money import parse_amount
 from ledgerlift.utils.text import normalize_description
+
+if TYPE_CHECKING:
+    from ledgerlift.accounts import Account
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +79,11 @@ def generate_transaction_id(
     reference_number: str | None = None,
     raw_date_key: str | None = None,
 ) -> str:
-    """Generate a stable, deterministic transaction ID."""
+    """Generate a stable, deterministic transaction ID.
+
+    `account_name` is the account's short name. Corrections refer to these IDs and have to apply
+    again when a removed file returns, so the parts and their order can't change.
+    """
     components = (
         f"{institution}|{account_name}|{transaction_date}|{amount}|{description}|"
         f"{source_file_hash}|{sequence_in_statement}|{reference_number or ''}|"
@@ -84,67 +92,64 @@ def generate_transaction_id(
     return hashlib.sha256(components.encode()).hexdigest()[:16]
 
 
-def savings_account_name(account_name: str) -> str:
+def savings_short_name(short_name: str) -> str:
     """Name the savings part of a SoFi account. The first account's part is just "savings"."""
-    return "savings" if account_name == "bank" else f"{account_name}-savings"
+    return "savings" if short_name == "bank" else f"{short_name}-savings"
+
+
+def is_savings(row: RawTransaction) -> bool:
+    """SoFi has checking and savings in one statement. The savings rows go to an account of their own."""
+    return row.section == "savings"
+
+
+def _year_of(parsed: ParsedStatement) -> int:
+    day = parsed.metadata.statement_end_date or parsed.metadata.statement_start_date
+    if day is None:
+        logger.warning("No year available for normalization, using current year")
+        return datetime.now().year
+    return day.year
+
+
+def is_understood(parsed: ParsedStatement) -> bool:
+    """Whether every row has a date and an amount that can be saved."""
+    year = _year_of(parsed)
+    return all(_date_and_amount(row, parsed, year) is not None for row in parsed.raw_transactions)
 
 
 def normalize_rows(
-    parsed: ParsedStatement, statement_year: int | None = None
+    parsed: ParsedStatement, account: Account, savings: Account | None = None
 ) -> list[CanonicalTransaction | None]:
-    """Normalize each row of a parsed statement. A row that can't be understood gives None."""
-    year = statement_year
-    if year is None and parsed.metadata.statement_end_date:
-        year = parsed.metadata.statement_end_date.year
-    if year is None and parsed.metadata.statement_start_date:
-        year = parsed.metadata.statement_start_date.year
-    if year is None:
-        logger.warning("No year available for normalization, using current year")
-        year = datetime.now().year
+    """Normalize each row of a parsed statement. A row that can't be understood gives None.
 
-    now = datetime.now()
+    `savings` is the account of the savings rows, for a statement that has any.
+    """
+    year, now = _year_of(parsed), datetime.now()
     return [
-        _normalize_transaction(raw_txn, parsed, year, now, sequence_in_statement)
+        _normalize_transaction(raw_txn, parsed, account, savings, year, now, sequence_in_statement)
         for sequence_in_statement, raw_txn in enumerate(parsed.raw_transactions)
     ]
 
 
-def normalize_statement(
-    parsed: ParsedStatement, statement_year: int | None = None
-) -> list[CanonicalTransaction]:
-    """Normalize all transactions from a parsed statement into canonical form."""
-    canonical: list[CanonicalTransaction] = []
-
-    for raw_txn, txn in zip(parsed.raw_transactions, normalize_rows(parsed, statement_year)):
-        if txn is not None:
-            canonical.append(txn)
-        else:
-            logger.warning(
-                "Skipping unparseable transaction: date=%s desc=%s amount=%s",
-                raw_txn.date_str,
-                raw_txn.description[:50],
-                raw_txn.amount_str,
-            )
-
-    return canonical
+def _date_and_amount(raw: RawTransaction, parsed: ParsedStatement, year: int) -> tuple[date, Decimal] | None:
+    end = parsed.metadata.statement_end_date
+    txn_date = date_in_statement(raw.date_str, end) if end else parse_transaction_date(raw.date_str, year)
+    amount = parse_amount(raw.amount_str)
+    return None if txn_date is None or amount is None else (txn_date, amount)
 
 
 def _normalize_transaction(
     raw: RawTransaction,
     parsed: ParsedStatement,
+    account: Account,
+    savings: Account | None,
     year: int,
     import_ts: datetime,
     sequence_in_statement: int,
 ) -> CanonicalTransaction | None:
-    end = parsed.metadata.statement_end_date
-    txn_date = date_in_statement(raw.date_str, end) if end else parse_transaction_date(raw.date_str, year)
-    if txn_date is None:
+    understood = _date_and_amount(raw, parsed, year)
+    if understood is None:
         return None
-
-    amount = parse_amount(raw.amount_str)
-    if amount is None:
-        return None
-
+    txn_date, amount = understood
     direction = raw.direction or Direction.DEBIT
 
     if direction == Direction.DEBIT:
@@ -155,17 +160,13 @@ def _normalize_transaction(
     desc_normalized = normalize_description(raw.description)
     txn_type = classify_transaction_type(raw.description, raw.section)
 
-    # SoFi PDFs contain both checking and savings in one statement.
-    # Split savings into a separate account so balances don't conflict.
-    account_name = parsed.metadata.account_name
     account_type = parsed.metadata.account_type
-    if parsed.metadata.institution == "sofi" and raw.section == "savings":
-        account_name = savings_account_name(account_name)
-        account_type = "savings"
+    if savings is not None and is_savings(raw):
+        account, account_type = savings, "savings"
 
     txn_id = generate_transaction_id(
-        institution=parsed.metadata.institution,
-        account_name=account_name,
+        institution=account.institution,
+        account_name=account.short_name,
         transaction_date=txn_date.isoformat(),
         amount=str(amount),
         description=desc_normalized,
@@ -184,8 +185,7 @@ def _normalize_transaction(
         transaction_id=txn_id,
         source_file_hash=parsed.source_file_hash,
         source_file_path=parsed.source_file_path,
-        institution=parsed.metadata.institution,
-        account_name=account_name,
+        account_id=account.id,
         account_type=account_type,
         statement_start_date=parsed.metadata.statement_start_date,
         statement_end_date=parsed.metadata.statement_end_date,

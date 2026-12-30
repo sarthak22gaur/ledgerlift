@@ -53,31 +53,33 @@ def export_rules(conn: sqlite3.Connection, folder: Path) -> dict[str, int]:
         }
         for r in store.list_merchant_rules(conn)
     ]
+    slugs = {account.id: account.slug for account in accounts.list_accounts(conn)}
     categories = [
         {
             "id": r["id"],
             "priority": r["priority"],
-            "when": _present(r["when"]),
+            "when": _present({
+                **{key: value for key, value in r["when"].items() if key != "account_id"},
+                "account": slugs.get(r["when"]["account_id"]),
+            }),
             "assign": _present(r["assign"]),
             "_source": r["source"],
         }
         for r in store.list_category_rules(conn)
     ]
     contents = {
-        "merchants.yaml": (_HEADER, "rules", merchants),
-        "categories.yaml": (_HEADER, "rules", categories),
-        "merchant_overrides.yaml": ("", "overrides", store.list_merchant_overrides(conn)),
-        "category_overrides.yaml": ("", "overrides", store.list_category_overrides(conn)),
-        "accounts.yaml": ("", "accounts", accounts.to_entries(conn)),
-        "internal_counterparties.yaml": (
-            "", "counterparties", store.list_internal_counterparties(conn),
-        ),
+        "merchants.yaml": (_HEADER, {"rules": merchants}),
+        "categories.yaml": (_HEADER, {"rules": categories}),
+        "merchant_overrides.yaml": ("", {"overrides": store.list_merchant_overrides(conn)}),
+        "category_overrides.yaml": ("", {"overrides": store.list_category_overrides(conn)}),
+        "accounts.yaml": ("", accounts.to_yaml(conn)),
+        "internal_counterparties.yaml": ("", {"counterparties": store.list_internal_counterparties(conn)}),
     }
     folder.mkdir(parents=True, exist_ok=True)
-    for filename, (header, key, entries) in contents.items():
-        text = yaml.dump({key: entries}, allow_unicode=True, sort_keys=False)
+    for filename, (header, data) in contents.items():
+        text = yaml.dump(data, allow_unicode=True, sort_keys=False)
         (folder / filename).write_text(header + text, encoding="utf-8")
-    return {filename: len(entries) for filename, (_, _, entries) in contents.items()}
+    return {filename: len(data[store.RULE_FILES[filename][0]]) for filename, (_, data) in contents.items()}
 
 
 def _read(path: Path) -> Any:
@@ -126,7 +128,10 @@ def import_rule_file(conn: sqlite3.Connection, path: Path) -> tuple[str, int]:
     with conn:
         table = _LISTS[kind][1].split()[0]
         last = conn.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {table}").fetchone()[0]
-        count = store.RULE_FILES[kind][2](conn, path)
+        try:
+            count = store.RULE_FILES[kind][2](conn, path)
+        except ValueError as exc:
+            raise RuleFileError(str(exc)) from exc
         if table in _RULE_COLUMNS:
             count -= _drop_known_rules(conn, table, last)
         store.mark_rules_changed(conn)
@@ -138,7 +143,7 @@ _RULE_COLUMNS = {
     "merchant_rules": "id, priority, match_type, match_pattern, canonical_merchant, category, subcategory",
     "category_rules": (
         "id, priority, when_merchant_normalized, when_description_regex, when_transaction_type, "
-        "when_direction, when_institution, when_account_name, assign_category, assign_subcategory, assign_confidence"
+        "when_direction, when_institution, when_account_id, assign_category, assign_subcategory, assign_confidence"
     ),
 }
 
@@ -232,6 +237,9 @@ def import_upload(
         except RuleFileError as exc:
             logger.info("A rules file was refused: %s", exc)
             raise
+        except accounts.AccountError as exc:
+            logger.info("A rules file was refused: %s", exc)
+            raise RuleFileError(f"{exc} Nothing was changed.") from exc
         except Exception as exc:
             logger.info("A rules file was refused", exc_info=True)
             raise RuleFileError("This file couldn't be read as LedgerLift rules. Nothing was changed.") from exc
@@ -241,29 +249,29 @@ def import_upload(
     ]
 
 
-def read_accounts(path: Path) -> list[dict[str, Any]]:
+def add_accounts(conn: sqlite3.Connection, path: Path) -> tuple[int, int]:
+    """Add the people, accounts and numbers of an accounts.yaml that aren't there yet.
+
+    Returns how many accounts the file has, and how many of those added something.
+    """
     data = _read(path)
     if not data or "accounts" not in data:
         raise RuleFileError(f"No 'accounts:' key found in {path}")
-    return list(data["accounts"])
-
-
-def add_accounts(conn: sqlite3.Connection, entries: list[dict[str, Any]]) -> int:
-    """Add the accounts and numbers that aren't there yet. Returns how many entries that were."""
-    known = {account.key: account for account in accounts.list_accounts(conn)}
-    new, seen = [], set()
-    for entry in entries:
-        institution, name, last4 = key = accounts.entry_key(entry)
-        account = known.get((institution, name))
-        if account is None or (last4 is not None and last4 not in account.numbers):
-            if last4 is None or key not in seen:  # every entry without a number can have dates
-                new.append(entry)
-            seen.add(key)
-    with conn:
-        accounts.save_entries(conn, [entry for entry in new if accounts.entry_key(entry)[:2] not in known])
-        for entry in new:
-            if accounts.entry_key(entry)[:2] in known:
-                accounts.add_number(conn, entry)
-        if new:
-            store.mark_rules_changed(conn)
-    return len(new)
+    try:
+        people, entries = accounts.read_yaml(data)
+        with conn:
+            names = {name.lower() for name in accounts.list_people(conn).values()}
+            accounts.save_people(conn, [person for person in people if str(person["name"]).strip().lower() not in names])
+            known = {account.slug: account for account in accounts.list_accounts(conn)}
+            new = [entry for entry in entries if entry["account"] not in known]
+            accounts.save_entries(conn, new)
+            changed = len(new)
+            for entry in entries:
+                if account := known.get(entry["account"]):
+                    numbers = [number for number in entry.get("numbers") or [] if number.get("last4") is not None]
+                    changed += accounts.add_entry_numbers(conn, account.id, {"numbers": numbers}) > 0
+            if changed:
+                store.mark_rules_changed(conn)
+    except accounts.AccountError as exc:
+        raise RuleFileError(str(exc)) from exc
+    return len(entries), changed

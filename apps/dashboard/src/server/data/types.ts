@@ -1,8 +1,15 @@
+/** How the API describes an account wherever it names one. */
+export type NamedAccount = {
+  id: number;
+  name: string;
+  institution: string;
+  ownerId: number | null; // null: shared
+};
+
 export type Transaction = {
   transaction_id: string;
   source_file_hash: string;
-  institution: string;
-  account_name: string;
+  account: NamedAccount;
   account_type: string;
   statement_start_date: string; // DATE stored as ISO string
   statement_end_date: string;
@@ -42,16 +49,6 @@ export type Transaction = {
   parser_version: string;
   import_timestamp: string; // TIMESTAMP as ISO string
   enriched_at: string | null;
-};
-
-export type Account = {
-  id: string;
-  institution: string;
-  account_name: string;
-  account_type: string;
-  first_seen: string;
-  last_seen: string;
-  transaction_count: number;
 };
 
 export type Institution = {
@@ -124,8 +121,8 @@ export type TransferPair = {
   date1: string;
   date2: string;
   amount: number;
-  account1: string;
-  account2: string;
+  account1: NamedAccount;
+  account2: NamedAccount;
   description1: string;
   description2: string;
   direction1: "debit" | "credit";
@@ -137,7 +134,7 @@ export type FilterParams = {
   startDate?: string;
   endDate?: string;
   institutions?: string[];
-  accounts?: string[];
+  accounts?: number[]; // their IDs
   categories?: string[];
   merchants?: string[];
   direction?: "debit" | "credit";
@@ -181,9 +178,7 @@ export type Overview = {
 };
 
 export type AccountSummary = {
-  id: string;
-  institution: string;
-  account_name: string;
+  account: NamedAccount;
   account_type: string;
   transaction_count: number;
   total_income: number;

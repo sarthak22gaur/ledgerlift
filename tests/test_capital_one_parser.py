@@ -119,8 +119,6 @@ class TestCapitalOneCreditParser:
 
         assert result.source_file_hash == "fakehash123"
         assert result.parser_name == "capital_one_credit_pdf"
-        assert result.metadata.institution == "capitalone"
-        assert result.metadata.account_name == "credit"
         assert result.metadata.account_type == "credit"
 
     @patch("ledgerlift.parsers.capital_one_credit_pdf.extract_text_pages")

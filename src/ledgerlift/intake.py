@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ledgerlift import store
-from ledgerlift.accounts import Account, create_account, learn_numbers
+from ledgerlift.accounts import Account, create_account, first_person, learn_numbers
 from ledgerlift.config import SUPPORTED_SOURCES
 from ledgerlift.detection import UNSUPPORTED, Covered, Detected, covered_by, detect, find_accounts, is_covered
 from ledgerlift.hashing import hash_file
@@ -102,7 +102,7 @@ def _prompt_for_account(filename: str, detected: Detected, possible: list[Accoun
     number = "".join(f" ••{number}" for number in detected.numbers)
     click.echo(f"\n  Which account is {filename}{number}?")
     for position, choice in enumerate(choices, 1):
-        name = choice.display_name or choice.id if isinstance(choice, Account) else f"A new account ({choice})"
+        name = choice.label if isinstance(choice, Account) else f"A new account ({choice})"
         click.echo(f"    {position}. {name}")
     answer = click.prompt("    Number, or 0 to skip", type=click.IntRange(0, len(choices)), default=0)
     return choices[answer - 1] if answer else None
@@ -140,14 +140,18 @@ def _plan(
                     reason="It isn't clear which account this is. Add it in the app, or run `ledgerlift intake`",
                     unfinished=not interactive,
                 )
-            account = choice if isinstance(choice, Account) else create_account(conn, choice, None, detected.numbers)
+            account = choice if isinstance(choice, Account) else create_account(
+                conn, first_person(conn), choice, None, detected.numbers
+            )
         elif account is None:
-            account = create_account(conn, next(iter(detected.reads)), None, detected.numbers)
+            account = create_account(
+                conn, first_person(conn), next(iter(detected.reads)), None, detected.numbers
+            )
         read = detected.reads[account.statement_type]
         days = covered_by(read, detected.numbers)
         if not is_export(path.name) and (
-            is_covered(conn, file_hash, *account.key, days)
-            or any(days.overlaps(other) for other in waiting[account.key])
+            is_covered(conn, file_hash, account.id, days)
+            or any(days.overlaps(other) for other in waiting[account.institution, account.short_name])
         ):
             anyway = False
             if interactive:
@@ -159,10 +163,10 @@ def _plan(
                     reason="You already have a statement covering these dates. To add it too, use the app",
                     unfinished=not interactive,
                 )
-        waiting[account.key].append(days)
-        if new := learn_numbers(conn, *account.key, detected.numbers):
-            note = f"its account number ends in {' and '.join(new)}, new for {account.display_name or account.id}"
-        institution, name = account.key
+        waiting[account.institution, account.short_name].append(days)
+        if new := learn_numbers(conn, account.id, detected.numbers):
+            note = f"its account number ends in {' and '.join(new)}, new for {account.label}"
+        institution, name = account.institution, account.short_name
         year = read.parsed.metadata.statement_end_date.year
 
     destination = paths.raw / institution / name / str(year) / path.name

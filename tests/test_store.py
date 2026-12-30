@@ -52,6 +52,12 @@ EXPECTED_TABLES = {
     "merchant_overrides",
     "category_overrides",
     "accounts",
+    "account_numbers",
+    "people",
+    "person_statement_names",
+    "different_transactions",
+    "transfer_answers",
+    "removed_files",
     "internal_counterparties",
 }
 
@@ -271,16 +277,13 @@ def test_ledgerlift_db_env_var_init_creates_file(monkeypatch: pytest.MonkeyPatch
 
 _SAMPLE_ACCOUNTS_YAML = """\
 accounts:
-  - last4: "1234"
-    institution: chase
-    account: checking
+  - account: chase/checking
+    numbers: [{last4: "1234"}]
 
-  - last4: "5678"
-    institution: capitalone
-    account: credit
+  - account: capitalone/credit
+    numbers: [{last4: "5678"}]
 
-  - institution: oldbank
-    account: savings
+  - account: oldbank/savings
     opened_date: "2019-06-01"
     closed_date: "2023-12-31"
 """
@@ -306,7 +309,7 @@ def test_migrate_accounts_yaml_populates_table(
     init_db(db_file)
     conn = get_connection(db_file)
 
-    assert {account.id: account.numbers for account in list_accounts(conn)} == {
+    assert {account.slug: account.numbers for account in list_accounts(conn)} == {
         "chase/checking": ("1234",), "capitalone/credit": ("5678",), "oldbank/savings": (),
     }
 
@@ -366,7 +369,7 @@ def test_migrate_accounts_yaml_skipped_when_table_has_rows(
     # Manually clear and insert a single sentinel row to simulate "already populated"
     conn.execute("DELETE FROM accounts")
     conn.execute(
-        "INSERT INTO accounts (institution, account_name) VALUES ('mybank', 'checking')"
+        "INSERT INTO accounts (institution, short_name) VALUES ('mybank', 'checking')"
     )
     conn.commit()
 
@@ -405,32 +408,28 @@ def test_reset_derived_state_clears_only_derived_tables(tmp_path: Path) -> None:
     init_db(db_file)
     conn = get_connection(db_file)
 
+    conn.execute("INSERT INTO accounts (id, institution, short_name) VALUES (1, 'bank', 'checking')")
     conn.execute(
-        "INSERT INTO source_files (file_hash, relative_path, institution, account_name)"
-        " VALUES ('sf1', 'raw/bank/f.pdf', 'bank', 'checking')"
+        "INSERT INTO source_files (file_hash, relative_path, account_id) VALUES ('sf1', 'raw/bank/f.pdf', 1)"
     )
     conn.execute(
-        "INSERT INTO statements (id, source_file_hash, institution, account_name,"
-        " account_type, parser_name, parser_version)"
-        " VALUES ('stmt1', 'sf1', 'bank', 'checking', 'checking', 'p', '1')"
+        "INSERT INTO statements (id, source_file_hash, account_type, parser_name, parser_version)"
+        " VALUES ('stmt1', 'sf1', 'checking', 'p', '1')"
     )
     conn.execute(
         "INSERT INTO raw_transactions (statement_id, transaction_date, description, amount)"
         " VALUES ('stmt1', '2024-01-01', 'foo', 10.0)"
     )
     conn.execute(
-        "INSERT INTO transactions (transaction_id, source_file_hash, institution,"
-        " account_name, account_type, transaction_date, description_raw,"
+        "INSERT INTO transactions (transaction_id, source_file_hash,"
+        " account_id, account_type, transaction_date, description_raw,"
         " description_normalized, amount, direction, transaction_type,"
         " parser_name, parser_version, import_timestamp)"
-        " VALUES ('t1', 'sf1', 'bank', 'checking', 'checking', '2024-01-01',"
+        " VALUES ('t1', 'sf1', 1, 'checking', '2024-01-01',"
         " 'foo', 'foo', 10.0, 'debit', 'purchase', 'p', '1', '2024-01-01T00:00:00')"
     )
     mr_before = conn.execute("SELECT COUNT(*) FROM merchant_rules").fetchone()[0]
     cr_before = conn.execute("SELECT COUNT(*) FROM category_rules").fetchone()[0]
-    conn.execute(
-        "INSERT INTO accounts (institution, account_name) VALUES ('bank', 'checking')"
-    )
     conn.execute(
         "INSERT OR IGNORE INTO internal_counterparties (name) VALUES ('test-counterparty')"
     )
@@ -473,23 +472,23 @@ def test_replacing_transfer_pairs_clears_the_others(tmp_path: Path) -> None:
     conn = get_connection(db_file)
 
     conn.execute(
-        "INSERT INTO source_files (file_hash, relative_path, institution, account_name)"
-        " VALUES ('hash1', 'fake.csv', 'Test Bank', 'Checking')"
+        "INSERT INTO accounts (id, institution, short_name) VALUES (1, 'bank', 'checking'), (2, 'bank', 'savings')"
     )
+    conn.execute("INSERT INTO source_files (file_hash, relative_path, account_id) VALUES ('hash1', 'fake.csv', 1)")
     conn.executemany(
         """
         INSERT INTO transactions (
-            transaction_id, source_file_hash, institution, account_name, account_type,
+            transaction_id, source_file_hash, account_id, account_type,
             transaction_date, description_raw, description_normalized, amount, direction,
             transaction_type, parser_name, parser_version, import_timestamp,
             transfer_pair_id, transfer_match_confidence
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
-            ("txn-a", "hash1", "Test Bank", "Checking", "checking",
+            ("txn-a", "hash1", 1, "checking",
              "2024-01-01", "Transfer out", "transfer out", 100.0, "debit",
              "transfer", "test", "1.0", "2024-01-01T00:00:00", "abc", 0.9),
-            ("txn-b", "hash1", "Test Bank", "Savings", "savings",
+            ("txn-b", "hash1", 2, "savings",
              "2024-01-01", "Transfer in", "transfer in", 100.0, "credit",
              "transfer", "test", "1.0", "2024-01-01T00:00:00", "abc", 0.9),
         ],

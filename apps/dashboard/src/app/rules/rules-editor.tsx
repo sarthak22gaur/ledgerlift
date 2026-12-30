@@ -29,7 +29,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { formatInstitution } from "@/lib/display-names";
+import { accountName, formatInstitution } from "@/lib/display-names";
 import { readable } from "@/lib/patterns";
 import type {
   MerchantRuleEntry,
@@ -38,6 +38,7 @@ import type {
   MerchantRuleWithSource,
   CategoryRuleWithSource,
 } from "@/lib/schemas";
+import type { NamedAccount } from "@/server/data/types";
 
 export type RulesData = {
   merchantRules: MerchantRuleWithSource[];
@@ -45,8 +46,8 @@ export type RulesData = {
   merchantOverrides: OverrideEntry[];
   categoryOverrides: OverrideEntry[];
   counterparties: string[];
+  accounts: NamedAccount[];
 };
-
 
 function SourceBadge({ source }: { source: "base" | "user" }) {
   return source === "base" ? (
@@ -56,14 +57,14 @@ function SourceBadge({ source }: { source: "base" | "user" }) {
   );
 }
 
-function whenSummary({ when }: CategoryRuleEntry): string {
+function whenSummary({ when }: CategoryRuleEntry, accounts: NamedAccount[]): string {
   const parts = [
     when.merchant_normalized?.length && `Merchant is ${when.merchant_normalized.join(" or ")}`,
     when.description_regex && `Description has ${readable(when.description_regex)}`,
     when.direction && (when.direction === "debit" ? "Money out" : "Money in"),
     when.transaction_type?.length && `Kind is ${when.transaction_type.join(" or ")}`,
     when.institution && `Bank is ${formatInstitution(when.institution)}`,
-    when.account_name && `Account is ${when.account_name}`,
+    when.account_id && `Account is ${accountName(accounts, when.account_id)}`,
   ].filter(Boolean);
   return parts.join(", ") || "Always";
 }
@@ -202,7 +203,7 @@ function MerchantsTab({ rules }: { rules: MerchantRuleWithSource[] }) {
   );
 }
 
-function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
+function CategoriesTab({ rules, accounts }: { rules: CategoryRuleWithSource[]; accounts: NamedAccount[] }) {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -241,8 +242,8 @@ function CategoriesTab({ rules }: { rules: CategoryRuleWithSource[] }) {
                   !isLastInGroup && "border-b-0",
                 )}
               >
-                <TableCell className="py-2.5 max-w-[320px] truncate text-sm" title={whenSummary(rule)}>
-                  {whenSummary(rule)}
+                <TableCell className="py-2.5 max-w-[320px] truncate text-sm" title={whenSummary(rule, accounts)}>
+                  {whenSummary(rule, accounts)}
                 </TableCell>
                 <TableCell className="py-2.5 font-medium text-sm">
                   {rule.assign.category}
@@ -480,6 +481,7 @@ export default function RulesEditor({
   merchantOverrides,
   categoryOverrides,
   counterparties,
+  accounts,
 }: RulesData) {
   return (
     <div className="space-y-4">
@@ -498,7 +500,7 @@ export default function RulesEditor({
         </TabsContent>
 
         <TabsContent value="categories" className="mt-4">
-          <CategoriesTab rules={categoryRules} />
+          <CategoriesTab rules={categoryRules} accounts={accounts} />
         </TabsContent>
 
         <TabsContent value="overrides" className="mt-4">

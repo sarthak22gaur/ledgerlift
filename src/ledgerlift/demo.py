@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ledgerlift import migrations, pipeline, store
-from ledgerlift.accounts import ensure_account
+from ledgerlift.accounts import account_of_folder
 from ledgerlift.paths import HOME_ENV_VAR, Paths, resolve_paths
 
 _CREATED_AT = "2020-01-01T00:00:00+00:00"
@@ -102,7 +102,7 @@ def _insert_statement(
     # A card's balance is what is owed, so spending raises it.
     ending = round(beginning + (-change if account.type == "credit" else change), 2)
     balances[account] = ending
-    identity = {"institution": account.institution, "account_name": account.name}
+    identity = {"account_id": account_of_folder(conn, account.institution, account.name).id}
     parser = {"parser_name": "demo", "parser_version": "1"}
 
     _insert(conn, "source_files", [{
@@ -119,7 +119,6 @@ def _insert_statement(
     _insert(conn, "statements", [{
         "id": statement_id,
         "source_file_hash": file_hash,
-        **identity,
         "account_type": account.type,
         "statement_start_date": start.isoformat(),
         "statement_end_date": end.isoformat(),
@@ -128,7 +127,6 @@ def _insert_statement(
         **parser,
         "imported_at": _CREATED_AT,
     }])
-    ensure_account(conn, account.institution, account.name)
     raw_rows, rows = [], []
     for line, (index, entry) in enumerate(items):
         description = entry.raw_description or entry.description

@@ -1,10 +1,11 @@
 "use client";
 
 import FilterBar from "@/components/filters/filter-bar";
+import type { NamedAccount } from "@/server/data/types";
 
 interface TransactionsClientProps {
   institutions: string[];
-  accounts: string[];
+  accounts: NamedAccount[];
   categories: string[];
 }
 

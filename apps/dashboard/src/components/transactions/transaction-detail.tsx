@@ -1,5 +1,4 @@
 import type { Transaction } from "@/server/data/types";
-import { useAccountLabels } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatDate } from "@/lib/date";
 import { cn } from "@/lib/utils";
@@ -23,7 +22,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 export default function TransactionDetail({ transaction: txn }: TransactionDetailProps) {
-  const accountLabel = useAccountLabels();
   return (
     <Card>
       <CardHeader>
@@ -66,8 +64,8 @@ export default function TransactionDetail({ transaction: txn }: TransactionDetai
           </Field>
           <Field label="Subcategory">{txn.subcategory_normalized ?? "-"}</Field>
 
-          <Field label="Account">{accountLabel(`${txn.institution}/${txn.account_name}`)}</Field>
-          <Field label="Institution">{txn.institution}</Field>
+          <Field label="Account">{txn.account.name}</Field>
+          <Field label="Institution">{txn.account.institution}</Field>
           <Field label="Account Type">{txn.account_type}</Field>
 
           <Field label="Description (Raw)">{txn.description_raw}</Field>

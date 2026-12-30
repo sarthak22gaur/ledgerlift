@@ -1,10 +1,11 @@
 import { z } from "zod";
+import type { NamedAccount } from "@/server/data/types";
 
 export const filterSchema = z.object({
   startDate: z.string().optional(),
   endDate: z.string().optional(),
   institutions: z.array(z.string()).optional(),
-  accounts: z.array(z.string()).optional(),
+  accounts: z.array(z.coerce.number().int().nonnegative()).optional(),
   categories: z.array(z.string()).optional(),
   merchants: z.array(z.string()).optional(),
   direction: z.enum(["debit", "credit"]).optional(),
@@ -37,7 +38,7 @@ export type CategoryRuleEntry = {
     transaction_type?: string[];
     direction?: "debit" | "credit";
     institution?: string;
-    account_name?: string;
+    account_id?: number;
   };
   assign: { category: string; subcategory?: string; confidence?: number };
 };
@@ -54,10 +55,9 @@ export type OverrideEntry = {
   subcategory?: string;
 };
 
-/** Without `account`, a new one of that type is added. */
+/** Without `id`, a new one of that type is added. */
 export type AccountEntry = {
-  institution?: string;
-  account?: string;
+  id?: number;
   statement_type?: string;
   display_name?: string;
   numbers: string[];
@@ -65,7 +65,7 @@ export type AccountEntry = {
   closed_date?: string;
 };
 
-export type Account = AccountEntry & { id: string; institution: string; account: string; statements: number };
+export type Account = AccountEntry & NamedAccount & { statements: number };
 
 /** One ID per transaction, so that a later choice of its category replaces the earlier one on every screen. */
 export function categoryChoiceId(transactionId: string): string {

@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from ledgerlift.accounts import list_accounts
+from ledgerlift.accounts import Account, accounts_by_id
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +30,7 @@ _STOPPED_AFTER = timedelta(days=100)
 
 @dataclass
 class AccountCoverage:
-    institution: str
-    account_name: str
+    account: Account
     statement_count: int
     first_date: date
     last_date: date
@@ -143,16 +142,12 @@ def analyze_coverage(
     missing that the bank may not have made available yet.
     """
     today = today or date.today()
-    lifecycle = {
-        account.key: (_day(account.opened_date), _day(account.closed_date)) for account in list_accounts(conn)
-    }
-
-    accounts: dict[tuple[str, str], list[_Period]] = defaultdict(list)
-    for institution, name, start, end, numbers, path in conn.execute(
-        "SELECT s.institution, s.account_name, statement_start_date, statement_end_date, account_numbers, "
+    accounts: dict[int, list[_Period]] = defaultdict(list)
+    for account_id, start, end, numbers, path in conn.execute(
+        "SELECT f.account_id, statement_start_date, statement_end_date, account_numbers, "
         "relative_path FROM statements s JOIN source_files f ON f.file_hash = s.source_file_hash"
     ):
-        if not institution or not name or not start or not end:
+        if not start or not end:
             continue
         try:
             period = _Period(
@@ -161,13 +156,16 @@ def analyze_coverage(
             )
         except ValueError:
             continue
-        accounts[institution, name].append(period)
+        accounts[account_id].append(period)
 
     results: list[AccountCoverage] = []
-    for (institution, name), periods in sorted(accounts.items()):
+    for account in accounts_by_id(conn).values():
+        periods = accounts.get(account.id)
+        if not periods:
+            continue
         periods.sort(key=lambda p: (p.start, p.end))
         statements = [p for p in periods if not p.is_export]
-        opened, closed = lifecycle.get((institution, name), (None, None))
+        opened, closed = _day(account.opened_date), _day(account.closed_date)
         covered = {month for p in periods for month in _months(_month(p.start), _month(p.end))}
 
         first, last = min(covered), _month(today)
@@ -188,8 +186,7 @@ def analyze_coverage(
                 missing |= _missing_statements(card, today, opened, closed, in_use)
 
         results.append(AccountCoverage(
-            institution=institution,
-            account_name=name,
+            account=account,
             statement_count=len(periods),
             first_date=periods[0].start,
             last_date=max(p.end for p in periods),

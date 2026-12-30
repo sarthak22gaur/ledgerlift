@@ -4,7 +4,6 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import type { Transaction } from "@/server/data/types";
 import { cn } from "@/lib/utils";
-import { useAccountLabels } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatDate } from "@/lib/date";
 import CategoryBadge from "@/components/ui/category-badge";
@@ -34,7 +33,7 @@ const columns: Column[] = [
   { key: "merchant_normalized", label: "Merchant", sortable: true, width: "w-[13%]", wide: true },
   { key: "category_normalized", label: "Category", sortable: true, width: "w-[17%]", wide: true },
   { key: "amount", label: "Amount", align: "right", sortable: true, width: "w-[104px]" },
-  { key: "account_name", label: "Account", sortable: true, width: "w-[13%]", wide: true },
+  { key: "account", label: "Account", sortable: true, width: "w-[13%]", wide: true },
 ];
 
 type TransactionTableProps = {
@@ -58,7 +57,6 @@ export default function TransactionTable({
 }: TransactionTableProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const accountLabel = useAccountLabels();
 
   const sortable = sortBy != null;
 
@@ -148,7 +146,7 @@ export default function TransactionTable({
                 {formatCurrency(Math.abs(txn.amount))}
               </TableCell>
               <TableCell className="hidden whitespace-normal break-words text-muted-foreground sm:table-cell">
-                {accountLabel(`${txn.institution}/${txn.account_name}`)}
+                {txn.account.name}
               </TableCell>
               {actions && (
                 <TableCell className="hidden sm:table-cell">{actions(txn)}</TableCell>

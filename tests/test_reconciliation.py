@@ -16,16 +16,12 @@ def _make_parsed(
     ending: Decimal | None,
     transactions: list[RawTransaction],
     account_type: str = "checking",
-    institution: str = "chase",
-    account_name: str = "checking",
     parser_name: str = "test",
 ) -> ParsedStatement:
     return ParsedStatement(
         source_file_hash="abc123",
         source_file_path="/test.pdf",
         metadata=StatementMetadata(
-            institution=institution,
-            account_name=account_name,
             account_type=account_type,
             statement_start_date=date(2025, 1, 1),
             statement_end_date=date(2025, 1, 31),
@@ -142,8 +138,6 @@ class TestReconcileStatement:
             beginning=Decimal("1000.00"),
             ending=Decimal("9999.00"),
             transactions=txns,
-            institution="wealthfront",
-            account_name="cash_greendot-1234",
             parser_name="wealthfront_greendot_pdf",
         )
         assert reconcile_statement(parsed) is None

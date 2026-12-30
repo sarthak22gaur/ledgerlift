@@ -27,8 +27,6 @@ class TestChaseCheckingParser:
 
         assert result.source_file_hash == "fakehash123"
         assert result.parser_name == "chase_checking_pdf"
-        assert result.metadata.institution == "chase"
-        assert result.metadata.account_name == "checking"
 
         # Should have found statement period
         assert result.metadata.statement_start_date == date(2023, 1, 1)

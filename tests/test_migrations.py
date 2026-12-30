@@ -9,7 +9,6 @@ import pytest
 
 from ledgerlift import migrations
 from ledgerlift.migrations import SchemaError
-from ledgerlift.paths import read_resource
 from ledgerlift.store import get_connection, init_db
 
 
@@ -24,32 +23,31 @@ def digest(db: Path) -> str:
 
 @pytest.fixture
 def ledger(tmp_path: Path) -> Path:
-    """A version 3 ledger with rows in every table that refers to another."""
+    """A ledger with rows in the tables that refer to another."""
     db = tmp_path / "ledger.sqlite"
-    with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(read_resource("resources/schema.v3.sql"))
-        conn.execute("INSERT INTO schema_versions VALUES (3)")
-        conn.commit()
+    init_db(db)
     with closing(get_connection(db)) as conn, conn:
         conn.execute(
-            "INSERT INTO source_files (file_hash, relative_path, institution, account_name)"
-            " VALUES ('f1', 'chase/checking/2026/a.pdf', 'chase', 'checking')"
+            "INSERT INTO accounts (id, owner_id, institution, short_name) VALUES (1, 1, 'chase', 'checking')"
         )
         conn.execute(
-            "INSERT INTO statements (id, source_file_hash, institution, account_name, account_type,"
-            " parser_name, parser_version) VALUES ('s1', 'f1', 'chase', 'checking', 'checking', 'p', '1')"
+            "INSERT INTO source_files (file_hash, relative_path, account_id)"
+            " VALUES ('f1', 'chase/checking/2026/a.pdf', 1)"
+        )
+        conn.execute(
+            "INSERT INTO statements (id, source_file_hash, account_type, parser_name, parser_version)"
+            " VALUES ('s1', 'f1', 'checking', 'p', '1')"
         )
         conn.execute("INSERT INTO raw_transactions (statement_id, description) VALUES ('s1', 'Café')")
         conn.execute(
-            "INSERT INTO transactions (transaction_id, source_file_hash, statement_id, institution,"
-            " account_name, account_type, transaction_date, description_raw, description_normalized,"
+            "INSERT INTO transactions (transaction_id, source_file_hash, statement_id,"
+            " account_id, account_type, transaction_date, description_raw, description_normalized,"
             " amount, direction, parser_name, parser_version, import_timestamp) VALUES ('t1', 'f1',"
-            " 's1', 'chase', 'checking', 'checking', '2026-01-05', 'Café', 'Café', -4.5, 'debit',"
+            " 's1', 1, 'checking', '2026-01-05', 'Café', 'Café', -4.5, 'debit',"
             " 'p', '1', '2026-02-01')"
         )
         conn.execute("INSERT INTO category_overrides (id, transaction_id, category) VALUES ('o1', 't1', 'Dining')")
-        conn.execute("INSERT INTO accounts (last4, institution, account_name) VALUES ('1234', 'chase', 'checking')")
+        conn.execute("INSERT INTO account_numbers (account_id, last4) VALUES (1, '1234')")
     return db
 
 
@@ -72,7 +70,7 @@ def test_upgrade_keeps_every_row_and_saves_a_copy(ledger: Path, tmp_path: Path) 
     assert after.pop("transactions") == [(*before.pop("transactions")[0], "kept t1")]
     assert after == before
     with closing(sqlite3.connect(ledger)) as conn:
-        assert conn.execute("SELECT version FROM schema_versions").fetchall() == [(4,)]
+        assert conn.execute("SELECT version FROM schema_versions").fetchall() == [(6,)]
     [copy] = (tmp_path / "backups").iterdir()
     assert dump(copy) == before_dump
 
@@ -135,7 +133,7 @@ def test_only_the_newest_automatic_copies_are_kept(ledger: Path, tmp_path: Path)
     backups = tmp_path / "backups"
     backups.mkdir()
     for day in range(1, 7):
-        (backups / f"auto-2026010{day}T000000000000Z-v3.sqlite").touch()
+        (backups / f"auto-2026010{day}T000000000000Z-v5.sqlite").touch()
     (backups / "ledger-20250101T000000000000Z").mkdir()
     migrations.upgrade(ledger, backups, steps=[add_note])
     kept = sorted(p.name for p in backups.glob("auto-*"))
@@ -143,7 +141,7 @@ def test_only_the_newest_automatic_copies_are_kept(ledger: Path, tmp_path: Path)
     assert (backups / "ledger-20250101T000000000000Z").exists()
 
 
-@pytest.mark.parametrize(("version", "message"), [(5, "newer LedgerLift"), (2, "no upgrade path"), (1, "no upgrade path")])
+@pytest.mark.parametrize(("version", "message"), [(6, "newer LedgerLift"), (4, "older LedgerLift"), (3, "older LedgerLift")])
 def test_unsupported_versions_are_refused_untouched(ledger: Path, version: int, message: str) -> None:
     with closing(sqlite3.connect(ledger)) as conn, conn:
         conn.execute("UPDATE schema_versions SET version = ?", (version,))
@@ -153,25 +151,14 @@ def test_unsupported_versions_are_refused_untouched(ledger: Path, version: int, 
     with pytest.raises(SchemaError, match=message):
         init_db(ledger)
     assert digest(ledger) == before
+    assert [path.name for path in ledger.parent.iterdir()] == ["ledger.sqlite"]
 
 
-def test_unversioned_database_needs_the_exact_tables(tmp_path: Path) -> None:
-    created_by_dashboard = tmp_path / "dashboard.sqlite"
-    with closing(sqlite3.connect(created_by_dashboard)) as conn:
-        conn.executescript(read_resource("resources/schema.v3.sql"))
-        conn.execute("INSERT INTO internal_counterparties VALUES ('Kept')")
-        conn.commit()
-    init_db(created_by_dashboard)
-    assert rows(created_by_dashboard)["internal_counterparties"] == [("Kept",)]
-    with closing(sqlite3.connect(created_by_dashboard)) as conn:
-        assert conn.execute("SELECT version FROM schema_versions").fetchall() == [(4,)]
-
-    changed = tmp_path / "changed.sqlite"
-    with closing(sqlite3.connect(changed)) as conn:
-        conn.executescript(read_resource("resources/schema.v3.sql"))
-        conn.execute("ALTER TABLE accounts ADD COLUMN surprise TEXT")
-        conn.commit()
-    before = digest(changed)
+def test_a_database_without_a_version_is_refused_untouched(tmp_path: Path) -> None:
+    other = tmp_path / "other.sqlite"
+    with closing(sqlite3.connect(other)) as conn:
+        conn.execute("CREATE TABLE accounts (id)")
+    before = digest(other)
     with pytest.raises(SchemaError, match="no schema version"):
-        init_db(changed)
-    assert digest(changed) == before
+        init_db(other)
+    assert digest(other) == before

@@ -18,6 +18,7 @@ for _name in ("LEDGERLIFT_HOME", "LEDGERLIFT_VAULT", "LEDGERLIFT_DB"):
     os.environ[_name] = ""
 
 import ledgerlift.cli  # noqa: E402, F401
+from ledgerlift.accounts import find_by_slug  # noqa: E402
 from ledgerlift.paths import resolve_paths  # noqa: E402
 from ledgerlift.server.app import create_app  # noqa: E402
 from ledgerlift.store import get_connection, init_db  # noqa: E402
@@ -165,9 +166,14 @@ class App:
     def ledger(self) -> list[tuple]:
         with closing(get_connection(self.paths.db)) as conn:
             return [tuple(r) for r in conn.execute(
-                "SELECT account_name, transaction_date, description_normalized, amount, transaction_id "
-                "FROM transactions ORDER BY 1, 2, 3, 5"
+                "SELECT short_name, transaction_date, description_normalized, amount, transaction_id "
+                "FROM transactions JOIN accounts ON accounts.id = account_id ORDER BY 1, 2, 3, 5"
             )]
+
+    def account(self, slug: str) -> int:
+        """The ID of an account such as chase/checking."""
+        with closing(get_connection(self.paths.db)) as conn:
+            return find_by_slug(conn, slug).id
 
 
 @pytest.fixture
@@ -176,7 +182,7 @@ def start_app(paths):
 
     def start() -> TestClient:
         paths.db.parent.mkdir(parents=True, exist_ok=True)
-        init_db(paths=paths)  # only now, so that a test can prepare an older ledger first
+        init_db(paths=paths)
         return TestClient(create_app(paths, PORT), base_url=OWN, headers={"Origin": OWN})
 
     return start

@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogT
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { postJson, refetchAll, useAccountLabels } from "@/lib/api";
+import { postJson, refetchAll } from "@/lib/api";
 import { formatDate } from "@/lib/date";
 import type { Account, AccountEntry } from "@/lib/schemas";
 
@@ -33,7 +33,7 @@ function AccountForm({ initial, kinds, onClose }: FormProps) {
     setSaving(true);
     setError(null);
     const entry: AccountEntry = {
-      ...(initial ? { institution: initial.institution, account: initial.account } : {}),
+      ...(initial ? { id: initial.id } : {}),
       ...(kind ? { statement_type: kind } : {}),
       ...(name.trim() ? { display_name: name.trim() } : {}),
       numbers: digits,
@@ -113,7 +113,6 @@ function AccountDialog({ trigger, ...form }: Omit<FormProps, "onClose"> & { trig
 }
 
 export function AccountsEditor({ accounts, kinds }: AccountsData) {
-  const accountLabel = useAccountLabels();
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-3">
@@ -138,7 +137,7 @@ export function AccountsEditor({ accounts, kinds }: AccountsData) {
               <TableRow><TableCell colSpan={7} className="h-24 text-center text-muted-foreground">No accounts yet.</TableCell></TableRow>
             )}
             {accounts.map((account) => {
-              const name = account.display_name ?? accountLabel(account.id);
+              const { name } = account;
               return (
                 <TableRow key={account.id}>
                   <TableCell className="whitespace-normal break-words font-medium">{name}</TableCell>
@@ -155,7 +154,7 @@ export function AccountsEditor({ accounts, kinds }: AccountsData) {
                       />
                       <ConfirmDeleteDialog
                         endpoint="/api/rules/accounts"
-                        params={{ institution: account.institution, account: account.account }}
+                        params={{ id: String(account.id) }}
                         title={`Delete “${name}”?`}
                         trigger={
                           <Button size="icon-sm" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" aria-label={`Delete ${name}`}>

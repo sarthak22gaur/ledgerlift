@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -176,7 +176,6 @@ def _seed_base_rules(conn: sqlite3.Connection) -> None:
                     txn_type,
                     when.get("direction"),
                     when.get("institution"),
-                    when.get("account_name"),
                     assign.get("category", ""),
                     assign.get("subcategory"),
                     assign.get("confidence"),
@@ -189,9 +188,8 @@ def _seed_base_rules(conn: sqlite3.Connection) -> None:
             INSERT INTO category_rules
                 (id, priority, when_merchant_normalized, when_description_regex,
                  when_transaction_type, when_direction, when_institution,
-                 when_account_name, assign_category, assign_subcategory,
-                 assign_confidence, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 assign_category, assign_subcategory, assign_confidence, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows_cat,
         )
@@ -241,8 +239,8 @@ def _migrate_accounts_yaml(conn: sqlite3.Connection, rules_dir: Path) -> None:
     if not data or not data.get("accounts"):
         return
 
-    accounts.save_entries(conn, data["accounts"])
-    conn.commit()
+    with conn:
+        _import_accounts(conn, data)
 
     migrated = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
     logger.info(
@@ -292,6 +290,11 @@ def _import_merchants_yaml(conn: sqlite3.Connection, path: Path) -> int:
     return len(rows)
 
 
+_CONDITIONS = {
+    "merchant_normalized", "description_regex", "transaction_type", "direction", "institution", "account",
+}
+
+
 def _import_categories_yaml(conn: sqlite3.Connection, path: Path) -> int:
     data = _load_yaml(path)
     if not data:
@@ -303,6 +306,9 @@ def _import_categories_yaml(conn: sqlite3.Connection, path: Path) -> int:
         if source != "user":
             continue
         when = rule.get("when", {})
+        if unknown := sorted(map(str, when.keys() - _CONDITIONS)):
+            # Without one of its conditions, a rule would apply to more than it should.
+            raise ValueError(f"The rule {rule['id']} has a condition that LedgerLift doesn't know: {unknown[0]}")
         assign = rule.get("assign", {})
         merchant_normalized = when.get("merchant_normalized")
         if isinstance(merchant_normalized, list):
@@ -320,7 +326,7 @@ def _import_categories_yaml(conn: sqlite3.Connection, path: Path) -> int:
             txn_type,
             when.get("direction"),
             when.get("institution"),
-            when.get("account_name"),
+            accounts.find_by_slug(conn, when["account"]).id if when.get("account") else None,
             assign.get("category", ""),
             assign.get("subcategory"),
             assign.get("confidence"),
@@ -333,7 +339,7 @@ def _import_categories_yaml(conn: sqlite3.Connection, path: Path) -> int:
         INSERT INTO category_rules
             (id, priority, when_merchant_normalized, when_description_regex,
              when_transaction_type, when_direction, when_institution,
-             when_account_name, assign_category, assign_subcategory,
+             when_account_id, assign_category, assign_subcategory,
              assign_confidence, source)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
@@ -385,16 +391,17 @@ def _import_category_overrides_yaml(conn: sqlite3.Connection, path: Path) -> int
     return _import_overrides_yaml(conn, "category_overrides", path)
 
 
-def _import_accounts_yaml_from_path(conn: sqlite3.Connection, path: Path) -> int:
-    data = _load_yaml(path)
-    if not data or "accounts" not in data:
-        return 0
-    entries = data["accounts"] or []
-    distinct = accounts.distinct(entries)
-    if len(distinct) < len(entries):
-        logger.warning("%s lists an account number more than once; the last entry is used", path.name)
+def _import_accounts(conn: sqlite3.Connection, data: Any) -> int:
+    people, entries = accounts.read_yaml(data)
+    accounts.save_people(conn, people)
     accounts.save_entries(conn, entries)
-    return len(distinct)
+    accounts.forget_other_people(conn, people)
+    return len(entries)
+
+
+def _import_accounts_yaml(conn: sqlite3.Connection, path: Path) -> int:
+    data = _load_yaml(path)
+    return _import_accounts(conn, data) if data else 0
 
 
 def _import_counterparties_yaml(conn: sqlite3.Connection, path: Path) -> int:
@@ -411,28 +418,26 @@ def _import_counterparties_yaml(conn: sqlite3.Connection, path: Path) -> int:
     return cursor.rowcount  # names already present are not counted
 
 
-# Accounts that hold data stay, whether or not a file lists them.
-_CLEAR_ACCOUNTS = (
-    "DELETE FROM account_numbers",
-    "DELETE FROM accounts WHERE NOT EXISTS (SELECT 1 FROM source_files f WHERE "
-    "f.institution = accounts.institution AND f.account_name = accounts.account_name) "
-    "AND NOT EXISTS (SELECT 1 FROM transactions t WHERE "
-    "t.institution = accounts.institution AND t.account_name = accounts.account_name)",
-)
+def _clear_accounts(conn: sqlite3.Connection) -> None:
+    """Accounts that something refers to stay, whether or not a file lists them."""
+    conn.execute("DELETE FROM account_numbers")
+    accounts.delete_unused(conn)
 
-# File name -> (top-level key, statements clearing what the file replaces, importer).
+
+def _clear(rows: str) -> Callable[[sqlite3.Connection], None]:
+    return lambda conn: conn.execute(f"DELETE FROM {rows}")
+
+
+# File name -> (top-level key, what clears the entries that the file replaces, importer).
+# Category rules can name accounts, so those come first.
 RULE_FILES = {
-    "merchants.yaml": ("rules", ("DELETE FROM merchant_rules WHERE source='user'",), _import_merchants_yaml),
-    "categories.yaml": ("rules", ("DELETE FROM category_rules WHERE source='user'",), _import_categories_yaml),
-    "merchant_overrides.yaml": (
-        "overrides", ("DELETE FROM merchant_overrides",), _import_merchant_overrides_yaml,
-    ),
-    "category_overrides.yaml": (
-        "overrides", ("DELETE FROM category_overrides",), _import_category_overrides_yaml,
-    ),
-    "accounts.yaml": ("accounts", _CLEAR_ACCOUNTS, _import_accounts_yaml_from_path),
+    "accounts.yaml": ("accounts", _clear_accounts, _import_accounts_yaml),
+    "merchants.yaml": ("rules", _clear("merchant_rules WHERE source='user'"), _import_merchants_yaml),
+    "categories.yaml": ("rules", _clear("category_rules WHERE source='user'"), _import_categories_yaml),
+    "merchant_overrides.yaml": ("overrides", _clear("merchant_overrides"), _import_merchant_overrides_yaml),
+    "category_overrides.yaml": ("overrides", _clear("category_overrides"), _import_category_overrides_yaml),
     "internal_counterparties.yaml": (
-        "counterparties", ("DELETE FROM internal_counterparties",), _import_counterparties_yaml,
+        "counterparties", _clear("internal_counterparties"), _import_counterparties_yaml,
     ),
 }
 
@@ -442,18 +447,17 @@ def replace_rules(conn: sqlite3.Connection, folder: Path) -> dict[str, int | Non
 
     Returns the entry count per file, or None for a file that isn't there.
     """
-    counts: dict[str, int | None] = {}
-    for filename, (key, clearing, importer) in RULE_FILES.items():
-        path = folder / filename
-        if not path.exists():
-            counts[filename] = None
-            continue
-        data = _load_yaml(path)
+    counts: dict[str, int | None] = dict.fromkeys(RULE_FILES)
+    present = {name: entry for name, entry in RULE_FILES.items() if (folder / name).exists()}
+    for filename, (key, _, _) in present.items():
+        data = _load_yaml(folder / filename)
         if not isinstance(data, dict) or key not in data:
             raise ValueError(f"{filename} has no top-level '{key}:' list")
-        for statement in clearing:
-            conn.execute(statement)
-        counts[filename] = importer(conn, path)
+    # Backwards, so that an account is free once the rules that name it are gone.
+    for _, clear, _ in reversed(present.values()):
+        clear(conn)
+    for filename, (_, _, importer) in present.items():
+        counts[filename] = importer(conn, folder / filename)
     if any(count is not None for count in counts.values()):
         mark_rules_changed(conn)
     return counts
@@ -472,6 +476,13 @@ def _import_vault_yamls(conn: sqlite3.Connection, vault: Path) -> None:
     co_count = 0
     acc_count = 0
     ic_count = 0
+
+    # Category rules can name accounts, so those come first.
+    acc_path = vault / "accounts.yaml"
+    if acc_path.exists():
+        existing = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+        if existing == 0:
+            acc_count = _import_accounts_yaml(conn, acc_path)
 
     merchants_path = vault / "merchants.yaml"
     if merchants_path.exists():
@@ -496,12 +507,6 @@ def _import_vault_yamls(conn: sqlite3.Connection, vault: Path) -> None:
         existing = conn.execute("SELECT COUNT(*) FROM category_overrides").fetchone()[0]
         if existing == 0:
             co_count = _import_category_overrides_yaml(conn, co_path)
-
-    acc_path = vault / "accounts.yaml"
-    if acc_path.exists():
-        existing = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
-        if existing == 0:
-            acc_count = _import_accounts_yaml_from_path(conn, acc_path)
 
     ic_path = vault / "internal_counterparties.yaml"
     if ic_path.exists():
@@ -589,13 +594,14 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
               AND IFNULL(b.when_transaction_type,'') = IFNULL(u.when_transaction_type,'')
               AND IFNULL(b.when_direction,'') = IFNULL(u.when_direction,'')
               AND IFNULL(b.when_institution,'') = IFNULL(u.when_institution,'')
-              AND IFNULL(b.when_account_name,'') = IFNULL(u.when_account_name,'')
+              AND IFNULL(b.when_account_id,0) = IFNULL(u.when_account_id,0)
               AND b.assign_category = u.assign_category
               AND IFNULL(b.assign_subcategory,'') = IFNULL(u.assign_subcategory,'')
               AND IFNULL(b.assign_confidence,0) = IFNULL(u.assign_confidence,0)
         )
         """
     ).fetchall()
+    known = accounts.accounts_by_id(conn)
     cr_list = []
     for r in cr_rows:
         merchant_norm = r["when_merchant_normalized"]
@@ -616,7 +622,7 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
             "transaction_type": txn_type,
             "direction": r["when_direction"],
             "institution": r["when_institution"],
-            "account_name": r["when_account_name"],
+            "account": known[r["when_account_id"]].slug if r["when_account_id"] else None,
         }.items() if v is not None}
         assign = {k: v for k, v in {
             "category": r["assign_category"],
@@ -635,8 +641,7 @@ def _write_vault_yamls(conn: sqlite3.Connection, out: Path) -> None:
     co_data: dict[str, Any] = {"overrides": [dict(r) for r in co_rows]}
     _write_yaml(out / "category_overrides.yaml", co_data)
 
-    acc_data: dict[str, Any] = {"accounts": accounts.to_entries(conn)}
-    _write_yaml(out / "accounts.yaml", acc_data)
+    _write_yaml(out / "accounts.yaml", accounts.to_yaml(conn))
 
     ic_names = [r[0] for r in conn.execute("SELECT name FROM internal_counterparties").fetchall()]
     ic_data: dict[str, Any] = {"counterparties": ic_names}
@@ -703,18 +708,16 @@ def upsert_source_file(
     conn: sqlite3.Connection,
     file_hash: str,
     relative_path: str,
-    institution: str,
-    account_name: str,
+    account_id: int,
 ) -> None:
     conn.execute(
         """
-        INSERT INTO source_files (file_hash, relative_path, institution, account_name,
-                                  parse_status, enrich_status)
-        VALUES (?, ?, ?, ?, 'pending', 'pending')
+        INSERT INTO source_files (file_hash, relative_path, account_id, parse_status, enrich_status)
+        VALUES (?, ?, ?, 'pending', 'pending')
         ON CONFLICT(file_hash) DO UPDATE SET
             relative_path = excluded.relative_path
         """,
-        (file_hash, relative_path, institution, account_name),
+        (file_hash, relative_path, account_id),
     )
     conn.commit()
 
@@ -790,23 +793,11 @@ def was_removed(conn: sqlite3.Connection, file_hash: str) -> bool:
 def list_source_files(
     conn: sqlite3.Connection,
     parse_status: str | None = None,
-    institution: str | None = None,
-    account_name: str | None = None,
 ) -> list[sqlite3.Row]:
-    """Return source_files rows, optionally filtered."""
-    clauses = []
-    params: list[Any] = []
-    if parse_status:
-        clauses.append("parse_status = ?")
-        params.append(parse_status)
-    if institution:
-        clauses.append("institution = ?")
-        params.append(institution)
-    if account_name:
-        clauses.append("account_name = ?")
-        params.append(account_name)
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    return conn.execute(f"SELECT * FROM source_files {where}", params).fetchall()
+    """Return source_files rows, optionally only those with one parse status."""
+    return conn.execute(
+        "SELECT * FROM source_files WHERE ? IS NULL OR parse_status = ?", (parse_status, parse_status)
+    ).fetchall()
 
 
 # A failed new read keeps the file's earlier transactions, and rules still apply to those.
@@ -816,7 +807,11 @@ _ENRICHABLE = (
 
 
 def list_enrichable_files(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute(f"SELECT * FROM source_files WHERE {_ENRICHABLE}").fetchall()
+    """The files that rules apply to, with the bank and short name of their accounts."""
+    return conn.execute(
+        "SELECT source_files.*, institution, short_name FROM source_files JOIN accounts ON accounts.id = account_id "
+        f"WHERE {_ENRICHABLE} ORDER BY source_files.rowid"
+    ).fetchall()
 
 
 def upsert_transactions(
@@ -948,15 +943,15 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
 
 
 # Everything a user can edit that feeds enrichment, plus accounts, which also count as a
-# rule change.
-_RULE_TABLES = (
-    "merchant_rules",
-    "category_rules",
-    "merchant_overrides",
-    "category_overrides",
-    "internal_counterparties",
-    "accounts",
-)
+# rule change. Whose they are doesn't, because that only affects transfers.
+_RULE_TABLES = {
+    "merchant_rules": "*",
+    "category_rules": "*",
+    "merchant_overrides": "*",
+    "category_overrides": "*",
+    "internal_counterparties": "*",
+    "accounts": "id, institution, short_name, statement_type, display_name, opened_date, closed_date",
+}
 
 
 @dataclass(frozen=True)
@@ -980,8 +975,8 @@ def read_rules_state(conn: sqlite3.Connection) -> RulesState:
     SQL run by hand doesn't raise the revision, so the content is compared too.
     """
     digest = hashlib.sha256()
-    for table in _RULE_TABLES:
-        for row in conn.execute(f"SELECT * FROM {table}"):
+    for table, columns in _RULE_TABLES.items():
+        for row in conn.execute(f"SELECT {columns} FROM {table}"):
             digest.update(repr((table, *row)).encode())
     return RulesState(int(get_meta(conn, "rules_revision") or 0), digest.hexdigest())
 
@@ -1064,7 +1059,7 @@ def list_category_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         f"""
         SELECT rule_id, id, priority, when_merchant_normalized, when_description_regex,
-               when_transaction_type, when_direction, when_institution, when_account_name,
+               when_transaction_type, when_direction, when_institution, when_account_id,
                assign_category, assign_subcategory, assign_confidence, source
         FROM category_rules
         ORDER BY {RULE_ORDER}
@@ -1096,7 +1091,7 @@ def list_category_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                 "transaction_type": txn_type,
                 "direction": row["when_direction"],
                 "institution": row["when_institution"],
-                "account_name": row["when_account_name"],
+                "account_id": row["when_account_id"],
             },
             "assign": {
                 "category": row["assign_category"],

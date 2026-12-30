@@ -9,7 +9,7 @@ import { Balance } from "@/components/statements/balance";
 import { PurchaseList, Questions } from "@/components/statements/questions";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { postJson, request, useAccountLabels, useApi, useRefreshStatus } from "@/lib/api";
+import { postJson, request, useApi, useRefreshStatus } from "@/lib/api";
 import { formatDate, formatDateRange } from "@/lib/date";
 import { count, countsText, progressText, transactionsUrl, type ImportItem, type ImportState } from "@/lib/statements";
 import { cn } from "@/lib/utils";
@@ -43,7 +43,6 @@ type RowProps = {
 
 function ImportRow({ item, busy, current, onChange, onRemove, onImport }: RowProps) {
   const [choosing, setChoosing] = useState(false);
-  const accountLabel = useAccountLabels();
   const { state, account, counts, period } = item;
   const badge = BADGES[state];
   const remove = (label: string, variant: "outline" | "ghost" = "ghost") => (
@@ -60,7 +59,7 @@ function ImportRow({ item, busy, current, onChange, onRemove, onImport }: RowPro
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-60">
           <p className="break-words font-medium">
-            {account ? account.name ?? accountLabel(`${account.institution}/${account.account}`) : item.name}
+            {account?.name ?? item.name}
             {account?.is_new && state !== "imported" && <span className="ml-2 text-xs font-normal text-muted-foreground">New account</span>}
           </p>
           {account && <p className="truncate text-xs text-muted-foreground">{item.name}</p>}

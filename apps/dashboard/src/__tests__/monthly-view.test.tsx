@@ -11,11 +11,14 @@ import type { MonthlyOverview } from "@/server/data/types";
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 
+const everyday = { id: 3, name: "Everyday", institution: "Example Bank", ownerId: 1 };
+const savings = { ...everyday, id: 4, name: "Savings" };
+
 const fixture: MonthlyOverview = {
   month: "2026-11", startDate: "2026-11-01", endDate: "2026-11-30",
   latestImportedDate: "2026-11-10", selectedLatestDate: "2026-11-10", transactionCount: 4,
   comparisonDay: 10, comparisonEndDate: "2026-11-10", categorySpending: 120,
-  filters: { institutions: ["Example Bank"], accounts: ["Everyday"], search: "sample" },
+  filters: { institutions: ["Example Bank"], accounts: [3], search: "sample" },
   metrics: { totalIncome: 500, totalExpenses: 95, netCashflow: 405, uncategorizedSpend: 20, transactionCount: 4, transferPairCount: 0, transferAmount: 0 },
   categories: [
     { category: "Utilities", amount: 100, count: 2, percentage: 100 / 120 * 100, comparisonAmount: 100, previousAmount: 50, previousDifference: 50, previousPercent: 100, threeMonthAverage: 60, isNew: false },
@@ -46,7 +49,7 @@ describe("monthly spending presentation", () => {
     expect(params.get("endDate")).toBe("2026-11-30");
     expect(params.get("direction")).toBe("debit");
     expect(params.get("institutions")).toBe("Example Bank");
-    expect(params.get("accounts")).toBe("Everyday");
+    expect(params.get("accounts")).toBe("3");
     expect(params.get("categories")).toBe("Utilities");
     const merchant = [...element.querySelectorAll<HTMLAnchorElement>("a")].find((link) => link.textContent?.includes("Sample Electric"))!;
     expect(new URL(merchant.href).searchParams.get("merchants")).toBe("Sample Electric");
@@ -85,7 +88,7 @@ describe("monthly controls", () => {
     vi.unstubAllGlobals();
     push.mockReset();
   });
-  const controls = <MonthlyControls month="2026-01" filters={{ ...fixture.filters, direction: "credit", startDate: "2025-01-01" }} institutions={["Example Bank"]} accounts={["Everyday"]} />;
+  const controls = <MonthlyControls month="2026-01" filters={{ ...fixture.filters, direction: "credit", startDate: "2025-01-01" }} institutions={["Example Bank"]} accounts={[everyday]} />;
 
   it("hydrates deterministically and preserves non-date filters across year boundaries", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -101,7 +104,7 @@ describe("monthly controls", () => {
     const previousParams = new URL(push.mock.calls[0][0], "http://localhost").searchParams;
     expect(previousParams.get("month")).toBe("2025-12");
     expect(previousParams.get("institutions")).toBe("Example Bank");
-    expect(previousParams.get("accounts")).toBe("Everyday");
+    expect(previousParams.get("accounts")).toBe("3");
     expect(previousParams.get("direction")).toBe("credit");
     expect(previousParams.has("startDate")).toBe(false);
     await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Next month"]')!.click(); });
@@ -132,7 +135,7 @@ describe("monthly controls", () => {
     const params = new URL(push.mock.calls[0][0], "http://localhost").searchParams;
     expect(params.get("month")).toBe("2026-07");
     expect(params.has("startDate")).toBe(false);
-    expect(params.get("accounts")).toBe("Everyday");
+    expect(params.get("accounts")).toBe("3");
   });
 
   it("announces month updates without adding a visible item to the controls row", async () => {
@@ -168,13 +171,13 @@ describe("monthly controls", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     container = document.createElement("div");
     document.body.append(container);
-    await act(async () => { root = createRoot(container!); root.render(<MonthlyControls month="2026-11" filters={fixture.filters} institutions={["Example Bank"]} accounts={["Everyday", "Savings"]} />); });
+    await act(async () => { root = createRoot(container!); root.render(<MonthlyControls month="2026-11" filters={fixture.filters} institutions={["Example Bank"]} accounts={[everyday, savings]} />); });
     await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label^="Accounts"]')!.click(); });
     const option = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent?.includes("Savings"))!;
     expect(option).toBeDefined();
     await act(async () => { option.click(); });
     const params = new URL(push.mock.calls[0][0], "http://localhost").searchParams;
-    expect(params.get("accounts")).toBe("Everyday,Savings");
+    expect(params.get("accounts")).toBe("3,4");
     expect(params.get("month")).toBe("2026-11");
     expect(params.get("institutions")).toBe("Example Bank");
     expect(params.get("search")).toBe("sample");

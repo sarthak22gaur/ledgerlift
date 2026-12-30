@@ -8,15 +8,19 @@ import logging
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
+from ledgerlift.accounts import Account
 from ledgerlift.models import CanonicalTransaction
 
 logger = logging.getLogger(__name__)
 
 CSV_FIELDS = [
     "transaction_id",
+    "person",
     "institution",
-    "account_name",
+    "account",
+    "account_label",
     "account_type",
     "transaction_date",
     "posted_date",
@@ -38,6 +42,7 @@ CSV_FIELDS = [
     "is_internal_payment_candidate",
     "transfer_pair_id",
     "transfer_match_confidence",
+    "household_transfer",
     "reference_number",
     "source_file_hash",
     "statement_start_date",
@@ -47,6 +52,23 @@ CSV_FIELDS = [
     "import_timestamp",
     "enriched_at",
 ]
+
+
+def _columns(txn: CanonicalTransaction, accounts: dict[int, Account], people: dict[int, str]) -> dict[str, Any]:
+    """A transaction with its account in words, because an ID means nothing outside the ledger.
+
+    `household_transfer` says whether money was sent to or received from someone outside the
+    exported accounts. With all accounts exported it is always empty.
+    """
+    account = accounts[txn.account_id]
+    return {
+        **txn.model_dump(exclude={"account_id"}),
+        "person": "Shared" if account.owner_id is None else people[account.owner_id],
+        "institution": account.institution,
+        "account": account.slug,
+        "account_label": account.label,
+        "household_transfer": None,
+    }
 
 
 def deduplicate_transactions(
@@ -77,12 +99,15 @@ def deduplicate_transactions(
     return unique
 
 
-def sort_transactions(transactions: list[CanonicalTransaction]) -> list[CanonicalTransaction]:
+def sort_transactions(
+    transactions: list[CanonicalTransaction], accounts: dict[int, Account]
+) -> list[CanonicalTransaction]:
     """Sort transactions deterministically for stable output."""
-    return sorted(
-        transactions,
-        key=lambda t: (t.transaction_date, t.institution, t.account_name, t.amount, t.transaction_id),
-    )
+    def place(txn: CanonicalTransaction) -> tuple:
+        account = accounts[txn.account_id]
+        return txn.transaction_date, account.institution, account.short_name, txn.amount, txn.transaction_id
+
+    return sorted(transactions, key=place)
 
 
 class JsonEncoder(json.JSONEncoder):
@@ -101,7 +126,9 @@ def as_text_cell(text: str) -> str:
     return f"'{text}" if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
-def export_csv(transactions: list[CanonicalTransaction], output_path: Path) -> Path:
+def export_csv(
+    transactions: list[CanonicalTransaction], output_path: Path, accounts: dict[int, Account], people: dict[int, str]
+) -> Path:
     """Export transactions to CSV."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -109,9 +136,9 @@ def export_csv(transactions: list[CanonicalTransaction], output_path: Path) -> P
         writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
         writer.writeheader()
         for txn in transactions:
-            row = {}
+            values, row = _columns(txn, accounts, people), {}
             for field in CSV_FIELDS:
-                value = getattr(txn, field)
+                value = values[field]
                 if isinstance(value, (date, datetime)):
                     row[field] = value.isoformat()
                 elif isinstance(value, Decimal):
@@ -130,13 +157,15 @@ def export_csv(transactions: list[CanonicalTransaction], output_path: Path) -> P
     return output_path
 
 
-def export_json(transactions: list[CanonicalTransaction], output_path: Path) -> Path:
+def export_json(
+    transactions: list[CanonicalTransaction], output_path: Path, accounts: dict[int, Account], people: dict[int, str]
+) -> Path:
     """Export transactions to JSON."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     data = []
     for txn in transactions:
-        d = txn.model_dump()
+        d = _columns(txn, accounts, people)
         # Convert enums to values
         for key, val in d.items():
             if hasattr(val, "value"):

@@ -137,7 +137,7 @@ describe("rule dialogs", () => {
   );
   const rule = {
     rule_id: 7, id: "rent", priority: 60,
-    when: { description_regex: "rent", institution: "chase", account_name: "checking", transaction_type: ["ach"] },
+    when: { description_regex: "rent", institution: "chase", account_id: 3, transaction_type: ["ach"] },
     assign: { category: "Housing" },
   };
 

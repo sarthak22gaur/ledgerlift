@@ -193,7 +193,13 @@ def prepare_restore(paths: Paths, archive: Path) -> dict[str, int]:
                 raise BackupError("This file isn't a LedgerLift backup. Those are zip files.") from exc
             raise BackupError("The backup is damaged, so it can't be restored. Nothing was changed.") from exc
         (folder / MANIFEST_NAME).unlink()
-        counts = _finish_staging(folder)
+        try:
+            counts = _finish_staging(folder)
+        except migrations.OlderLedger as exc:
+            raise BackupError(
+                "This backup was made by an older LedgerLift, whose ledgers this version can't open. "
+                "Nothing was changed."
+            ) from exc
         if counts != manifest["counts"]:
             raise BackupError("The backup is incomplete or was changed, so it can't be restored. Nothing was changed.")
         return counts

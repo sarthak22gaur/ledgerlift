@@ -12,21 +12,19 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { formatInstitution } from "@/lib/display-names";
-import { useAccountLabels } from "@/lib/api";
+import { accountName, formatInstitution } from "@/lib/display-names";
 import { monthlyUrl, parseMonth, shiftMonth } from "@/lib/monthly";
-import type { FilterParams } from "@/server/data/types";
+import type { FilterParams, NamedAccount } from "@/server/data/types";
 
 type MonthlyControlsProps = {
   month: string;
   filters: FilterParams;
   institutions: string[];
-  accounts: string[];
+  accounts: NamedAccount[];
 };
 
 export default function MonthlyControls({ month, filters, institutions, accounts }: MonthlyControlsProps) {
   const router = useRouter();
-  const accountLabel = useAccountLabels();
   const [pending, startTransition] = useTransition();
   function navigate(nextMonth: string, nextFilters = filters) {
     startTransition(() => router.push(monthlyUrl(nextMonth, nextFilters)));
@@ -49,10 +47,16 @@ export default function MonthlyControls({ month, filters, institutions, accounts
           </Button>
         </div>
       </div>
-      {([{ key: "institutions", label: "Banks", options: institutions }, { key: "accounts", label: "Accounts", options: accounts }] as const).map(({ key, label, options }) => {
-        const selected = filters[key] ?? [];
+      {([
+        { key: "institutions", label: "Banks", options: institutions, name: formatInstitution },
+        { key: "accounts", label: "Accounts", options: accounts.map(({ id }) => String(id)), name: (id: string) => accountName(accounts, Number(id)) },
+      ] as const).map(({ key, label, options, name }) => {
+        const selected = (filters[key] ?? []).map(String);
         const chosen = selected.length ? `${selected.length} selected` : `All ${label.toLowerCase()}`;
         const choices = [...new Set([...options, ...selected])];
+        const choose = (next: string[]) => navigate(month, {
+          ...filters, [key]: next.length ? (key === "accounts" ? next.map(Number) : next) : undefined,
+        });
         return (
           <div className="space-y-1.5" key={key}>
             <span className="block text-xs font-medium text-muted-foreground">{label}</span>
@@ -62,12 +66,11 @@ export default function MonthlyControls({ month, filters, institutions, accounts
                 <ChevronDown className="size-3.5 text-muted-foreground" />
               </DropdownMenuTrigger>
               <DropdownMenuContent className="min-w-56 max-w-80">
-                <DropdownMenuItem onClick={() => navigate(month, { ...filters, [key]: undefined })}>All {label.toLowerCase()}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => choose([])}>All {label.toLowerCase()}</DropdownMenuItem>
                 {choices.map((option) => (
                   <DropdownMenuCheckboxItem key={option} checked={selected.includes(option)} onCheckedChange={(checked) => {
-                    const next = checked ? [...selected, option] : selected.filter((value) => value !== option);
-                    navigate(month, { ...filters, [key]: next.length ? next : undefined });
-                  }}>{key === "accounts" ? accountLabel(option) : formatInstitution(option)}</DropdownMenuCheckboxItem>
+                    choose(checked ? [...selected, option] : selected.filter((value) => value !== option));
+                  }}>{name(option)}</DropdownMenuCheckboxItem>
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>

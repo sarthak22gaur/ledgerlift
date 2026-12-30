@@ -23,7 +23,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route, Router
 
-from ledgerlift import __version__, linking, pipeline
+from ledgerlift import __version__, pipeline
 from ledgerlift.config import LOG_NAME
 from ledgerlift.linking import NeedsAnswers
 from ledgerlift.parsers import STATEMENT_TYPES
@@ -216,10 +216,10 @@ def _required(params: Params, name: str) -> str:
     return value
 
 
-def _rule_id(params: Params) -> int:
-    match = re.match(r"\s*([+-]?\d{1,15})(?!\d)", _required(params, "rule_id"), re.ASCII)
+def _whole_number(params: Params, name: str) -> int:
+    match = re.match(r"\s*([+-]?\d{1,15})(?!\d)", _required(params, name), re.ASCII)
     if match is None:
-        raise BadRequest("rule_id must be an integer")
+        raise BadRequest(f"{name} must be an integer")
     return int(match[1])
 
 
@@ -229,11 +229,11 @@ Save = Callable[[sqlite3.Connection, Any], Any]
 RULE_CHANGES: dict[str, tuple[str, type[BaseModel], Save, Read]] = {
     "/rules/merchants": (
         "rules", rules.MerchantRuleEntry, rules.save_merchant_rule,
-        lambda conn, params: rules.delete_merchant_rule(conn, _rule_id(params)),
+        lambda conn, params: rules.delete_merchant_rule(conn, _whole_number(params, "rule_id")),
     ),
     "/rules/categories": (
         "rules", rules.CategoryRuleEntry, rules.save_category_rule,
-        lambda conn, params: rules.delete_category_rule(conn, _rule_id(params)),
+        lambda conn, params: rules.delete_category_rule(conn, _whole_number(params, "rule_id")),
     ),
     "/rules/merchant-overrides": (
         "overrides", rules.OverrideEntry, rules.save_merchant_override,
@@ -250,9 +250,7 @@ RULE_CHANGES: dict[str, tuple[str, type[BaseModel], Save, Read]] = {
     "/rules/accounts": (
         "accounts", rules.AccountEntry, rules.save_account,
         lambda conn, params: {
-            "accounts": rules.delete_account(
-                conn, _required(params, "institution"), _required(params, "account")
-            )
+            "accounts": rules.delete_account(conn, _whole_number(params, "id"))
         },
     ),
     "/rules/counterparties": (
@@ -269,14 +267,9 @@ class AccountChoice(BaseModel):
 
     model_config = ConfigDict(strict=True)
 
-    institution: str | None = None
-    account: str | None = None
+    id: int | None = None
     statement_type: str | None = None  # of the new account
     name: str | None = None  # of the new account
-
-    @property
-    def existing(self) -> tuple[str, str] | None:
-        return (self.institution, self.account) if self.institution and self.account else None
 
 
 class ImportChange(BaseModel):
@@ -294,12 +287,6 @@ class StatementChange(BaseModel):
     account: AccountChoice
     answers: dict[str, str] = {}
     anyway: bool = False  # even if that account has a statement for the same days
-
-
-class Answers(BaseModel):
-    model_config = ConfigDict(strict=True)
-
-    answers: dict[str, str] = {}
 
 
 class SettingsBody(BaseModel):
@@ -367,7 +354,7 @@ def import_routes(
         choice = body.account
         new = (choice.statement_type, choice.name) if choice and choice.statement_type else None
         await _run(worker, "check", lambda conn: inbox.change(
-            conn, request.path_params["id"], choice.existing if choice and not new else None, new,
+            conn, request.path_params["id"], choice.id if choice and not new else None, new,
             body.answers, body.import_anyway, body.again,
         ))
         return listing()
@@ -413,12 +400,11 @@ def statement_routes(paths: Paths, worker: Worker, inbox: imports.Inbox) -> list
     async def change_statement(request: Request) -> Response:
         """Answers with what the user has to settle first. Without anything, the statement was moved."""
         body = parse(StatementChange, await request.body())
-        existing = body.account.existing
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
             try:
                 statements.change_account(
-                    conn, paths, request.path_params["id"], existing, body.account.name, body.answers,
+                    conn, paths, request.path_params["id"], body.account.id, body.account.name, body.answers,
                     body.anyway,
                 )
             except NeedsAnswers as exc:
@@ -487,35 +473,7 @@ def statement_routes(paths: Paths, worker: Worker, inbox: imports.Inbox) -> list
         await _run(worker, "remove", work)
         return JSONResponse({})
 
-    def describe_repeats(repeats: list[linking.Repeats], conn: sqlite3.Connection) -> dict[str, Any]:
-        return {
-            "accounts": [
-                {
-                    "institution": item.institution,
-                    "account": item.account_name,
-                    "files": item.files,
-                    "repeated": [imports.describe_purchase(purchase) for purchase in item.merged],
-                    "questions": [imports.describe_question(question, conn) for question in item.questions],
-                    "unlinked": [{"id": file, "name": name} for file, name in item.unlinked.items()],
-                }
-                for item in repeats
-            ]
-        }
-
-    async def find_repeats(request: Request) -> Response:
-        return JSONResponse(
-            await _run(worker, None, lambda conn: describe_repeats(statements.find_repeats(conn), conn))
-        )
-
-    async def merge_repeats(request: Request) -> Response:
-        body = parse(Answers, await request.body())
-        return JSONResponse(await _run(
-            worker, "merge", lambda conn: describe_repeats(statements.merge_repeats(conn, body.answers), conn)
-        ))
-
     return [
-        Route("/statements/overlaps", find_repeats, methods=["GET"]),
-        Route("/statements/overlaps", merge_repeats, methods=["POST"]),
         Route("/statements/{id}", change_statement, methods=["PATCH"]),
         Route("/statements/{id}", remove, methods=["DELETE"]),
         Route("/statements/{id}/removal", removal, methods=["GET"]),

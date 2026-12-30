@@ -19,7 +19,7 @@ def statement(rows=None, *, version="1", ending="110", empty=False):
     return ParsedStatement(
         source_file_hash="placeholder", source_file_path="example.pdf",
         metadata=StatementMetadata(
-            institution="chase", account_name="checking", account_type="checking",
+            account_type="checking",
             statement_start_date=date(2026, 1, 1), statement_end_date=date(2026, 1, 31),
             beginning_balance=Decimal("100"), ending_balance=Decimal(ending),
         ), raw_transactions=rows, extracted_text="Synthetic statement",

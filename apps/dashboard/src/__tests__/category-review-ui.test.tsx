@@ -6,20 +6,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CategorizationReviewList from "@/app/review/categorization/review-list";
 import CategorizationPage from "@/app/review/categorization/page";
 import { mutate } from "swr";
-import { formatAccount } from "@/lib/display-names";
 import type { CategorizationReviewRow } from "@/server/data/types";
 
 const { push, refetchAll, currentParams } = vi.hoisted(() => ({
   push: vi.fn(), refetchAll: vi.fn(),
-  currentParams: { value: "institutions=Example+Bank&accounts=Everyday&search=sample&categories=Shopping" },
+  currentParams: { value: "institutions=Example+Bank&accounts=3&search=sample&categories=Shopping" },
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }), usePathname: () => "/review/categorization", useSearchParams: () => new URLSearchParams(currentParams.value) }));
 vi.mock("@/components/layout/app-shell", () => ({ default: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
-vi.mock("@/lib/api", async (original) => ({ ...await original<typeof import("@/lib/api")>(), refetchAll, useAccountLabels: () => formatAccount }));
+vi.mock("@/lib/api", async (original) => ({ ...await original<typeof import("@/lib/api")>(), refetchAll }));
+
+const everyday = { id: 3, name: "Everyday", institution: "Example Bank", ownerId: 1 };
 
 function transaction(id: string): CategorizationReviewRow {
   return {
-    transaction_id: id, source_file_hash: "synthetic", institution: "Example Bank", account_name: "Everyday", account_type: "checking",
+    transaction_id: id, source_file_hash: "synthetic", account: everyday, account_type: "checking",
     statement_start_date: "2026-10-01", statement_end_date: "2026-10-31", transaction_date: "2026-10-12", posted_date: "2026-10-13",
     description_raw: "SYNTHETIC SAMPLE RETAIL", description_normalized: "Sample retail", amount: -200, currency: "CAD", direction: "debit", transaction_type: "purchase",
     category_raw: null, category_normalized: "Shopping", subcategory_normalized: "Household", merchant_normalized: "Sample Retail", merchant_confidence: 0.9, merchant_rule_id: "sample-retail",
@@ -39,7 +40,7 @@ describe("categorization review", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     container = document.createElement("div");
     document.body.append(container);
-    currentParams.value = "institutions=Example+Bank&accounts=Everyday&search=sample&categories=Shopping";
+    currentParams.value = "institutions=Example+Bank&accounts=3&search=sample&categories=Shopping";
   });
   afterEach(async () => {
     await act(async () => root?.unmount());
@@ -130,7 +131,7 @@ describe("categorization review", () => {
     for (const [index, link] of links.entries()) {
       const params = new URL(link.href).searchParams;
       expect(params.get("page")).toBe(index === 0 ? "1" : "3");
-      expect(params.get("accounts")).toBe("Everyday");
+      expect(params.get("accounts")).toBe("3");
       expect(params.get("institutions")).toBe("Example Bank");
       expect(params.get("search")).toBe("sample");
       expect(params.get("categories")).toBe("Shopping");
@@ -139,22 +140,22 @@ describe("categorization review", () => {
   });
 
   it("asks the API for the page's URL filters and resets the page when searching", async () => {
-    currentParams.value = "search=sample&page=2&accounts=Everyday";
+    currentParams.value = "search=sample&page=2&accounts=3";
     const fetch = vi.fn(async (path: string) => Response.json(
-      path.startsWith("/api/filter-options") ? { institutions: ["Example Bank"], categories: ["Shopping"], accounts: ["Everyday"], merchants: [] }
+      path.startsWith("/api/filter-options") ? { institutions: ["Example Bank"], categories: ["Shopping"], accounts: [everyday], merchants: [] }
         : path.startsWith("/api/status") ? { refreshing: false, refreshes: 0, error: null }
           : { data: [], total: 0, page: 1, pageSize: 50 },
     ));
     vi.stubGlobal("fetch", fetch);
     await mount(<CategorizationPage />);
-    expect(fetch.mock.calls.map(([path]) => path)).toContain("/api/review/categorization?search=sample&page=2&accounts=Everyday");
+    expect(fetch.mock.calls.map(([path]) => path)).toContain("/api/review/categorization?search=sample&page=2&accounts=3");
     expect(container.textContent).toContain("Nothing to double-check");
     const search = container.querySelector<HTMLInputElement>('input[placeholder="Search..."]')!;
     await setInput(search, "another sample");
     await act(async () => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     const params = new URL(push.mock.calls[0][0], "http://localhost").searchParams;
     expect(params.get("search")).toBe("another sample");
-    expect(params.get("accounts")).toBe("Everyday");
+    expect(params.get("accounts")).toBe("3");
     expect(params.has("page")).toBe(false);
   });
 });

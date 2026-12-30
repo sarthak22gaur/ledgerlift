@@ -23,20 +23,19 @@ def group_months(months: list[Month]) -> list[tuple[Month, Month]]:
     return ranges
 
 
-def _describe(account: AccountCoverage) -> dict[str, Any]:
+def _describe(coverage: AccountCoverage) -> dict[str, Any]:
     return {
-        "institution": account.institution,
-        "account_name": account.account_name,
-        "statement_count": account.statement_count,
-        "first_date": account.first_date.isoformat(),
-        "last_date": account.last_date.isoformat(),
-        "opened_date": account.opened_date.isoformat() if account.opened_date else None,
-        "closed_date": account.closed_date.isoformat() if account.closed_date else None,
-        "covered_months": [format_month(*month) for month in sorted(account.covered_months)],
-        "missing_months": [format_month(*month) for month in account.missing_months],
+        "account": coverage.account.describe(),
+        "statement_count": coverage.statement_count,
+        "first_date": coverage.first_date.isoformat(),
+        "last_date": coverage.last_date.isoformat(),
+        "opened_date": coverage.opened_date.isoformat() if coverage.opened_date else None,
+        "closed_date": coverage.closed_date.isoformat() if coverage.closed_date else None,
+        "covered_months": [format_month(*month) for month in sorted(coverage.covered_months)],
+        "missing_months": [format_month(*month) for month in coverage.missing_months],
     }
 
 
 def coverage_report(conn: sqlite3.Connection, today: date | None = None) -> list[dict[str, Any]]:
     """Coverage by account, without statements that the bank may not have made available yet."""
-    return [_describe(account) for account in analyze_coverage(conn, today, published_only=True)]
+    return [_describe(coverage) for coverage in analyze_coverage(conn, today, published_only=True)]

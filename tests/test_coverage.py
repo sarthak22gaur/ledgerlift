@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ledgerlift.accounts import Account, save_account
+from ledgerlift.accounts import account_of_folder, save_details
 from ledgerlift.coverage import analyze_coverage
 from ledgerlift.services.coverage import coverage_report
 from ledgerlift.store import get_connection, init_db
@@ -25,14 +25,14 @@ def add(conn, start: str, end: str, number: str | None = None, kind: str = "pdf"
     key = f"{account}{start}{end}{number}"
     with conn:
         conn.execute(
-            "INSERT INTO source_files (file_hash, relative_path, institution, account_name) VALUES (?, ?, ?, ?)",
-            (key, f"x/{key}.{kind}", *account),
+            "INSERT INTO source_files (file_hash, relative_path, account_id) VALUES (?, ?, ?)",
+            (key, f"x/{key}.{kind}", account_of_folder(conn, *account).id),
         )
         conn.execute(
-            "INSERT INTO statements (id, source_file_hash, institution, account_name, account_type, "
+            "INSERT INTO statements (id, source_file_hash, account_type, "
             "statement_start_date, statement_end_date, parser_name, parser_version, account_numbers) "
-            "VALUES (?, ?, ?, ?, 'credit', ?, ?, 'x', '1', ?)",
-            (key, key, *account, start, end, number),
+            "VALUES (?, ?, 'credit', ?, ?, 'x', '1', ?)",
+            (key, key, start, end, number),
         )
 
 
@@ -49,7 +49,7 @@ def cycles(conn, first_end: date, count: int, skip=(), number: str | None = None
 
 def dates(conn, opened: str | None = None, closed: str | None = None, numbers=()) -> None:
     with conn:
-        save_account(conn, Account(*CARD, "chase_credit", None, opened, closed, tuple(numbers)))
+        save_details(conn, account_of_folder(conn, *CARD).id, None, opened, closed, tuple(numbers))
 
 
 def missing(conn, today: str) -> list[str]:

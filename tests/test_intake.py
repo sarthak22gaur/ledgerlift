@@ -69,7 +69,7 @@ def test_statements_are_recognized_by_their_text(tmp_path: Path, text: str, kind
     file = write_pdf(tmp_path / "download (3).pdf", textwrap.dedent(text))
     detected = detect(file, hash_file(file))
     assert list(detected.reads) == [kind], detected.reason
-    assert detected.numbers == numbers and detected.reads[kind].transactions
+    assert detected.numbers == numbers and detected.reads[kind].parsed.raw_transactions
 
 
 def test_an_export_without_details_says_what_is_missing(tmp_path: Path) -> None:
@@ -90,7 +90,7 @@ def _run(*command: str, answers: str = "") -> str:
 
 def _accounts(paths: Paths) -> dict[str, tuple[str, ...]]:
     with closing(get_connection(paths.db)) as conn:
-        return {account.id: account.numbers for account in list_accounts(conn)}
+        return {account.slug: account.numbers for account in list_accounts(conn)}
 
 
 def test_intake_asks_which_account_an_unknown_card_is(paths: Paths) -> None:
@@ -142,7 +142,7 @@ def _transactions(paths: Paths) -> int:
 def test_two_cards_in_one_account_can_cover_the_same_days(paths: Paths, together: bool) -> None:
     init_db(paths=paths)
     with closing(get_connection(paths.db)) as conn, conn:
-        create_account(conn, "chase_credit", None, ("1111", "2222"))
+        create_account(conn, 1, "chase_credit", None, ("1111", "2222"))
     chase_card(paths.statements, "1111", JANUARY, [SHOP])
     if not together:
         _run("e2e")
@@ -190,7 +190,7 @@ def test_a_removed_statement_does_not_come_back_from_the_drop_folder(paths: Path
 def test_a_number_that_is_new_for_the_account_is_printed(paths: Paths) -> None:
     init_db(paths=paths)
     with closing(get_connection(paths.db)) as conn, conn:
-        create_account(conn, "sofi_bank", "Joint")
+        create_account(conn, 1, "sofi_bank", "Joint")
     write_pdf(paths.statements / "a.pdf", SAMPLE_SOFI_PAGE1 + "\n" + SAMPLE_SOFI_SAVINGS_PAGE)
     assert "a.pdf: its account number ends in 4567 and 8901, new for Joint" in _run("e2e")
 
@@ -205,11 +205,11 @@ def test_two_files_with_one_name_are_both_kept(paths: Paths, tmp_path: Path) -> 
 
 def test_numbers_follow_the_account_a_file_was_moved_to(tmp_db) -> None:
     _, conn = tmp_db
-    first = create_account(conn, "chase_credit", None, ("1234", "7777"))
-    second = create_account(conn, "chase_credit", None)
-    move_numbers(conn, first.key, second.key, ["7777"])
-    learn_numbers(conn, *first.key, ["7777", "5678"])  # an older file of that card is read again
-    assert {a.name: a.numbers for a in list_accounts(conn)} == {
+    first = create_account(conn, 1, "chase_credit", None, ("1234", "7777"))
+    second = create_account(conn, 1, "chase_credit", None)
+    move_numbers(conn, first.id, second.id, ["7777"])
+    learn_numbers(conn, first.id, ["7777", "5678"])  # an older file of that card is read again
+    assert {a.short_name: a.numbers for a in list_accounts(conn)} == {
         "credit": ("1234", "5678"), "credit-2": ("7777",),
     }
 
@@ -222,7 +222,7 @@ def test_savings_in_a_sofi_statement_move_with_it(paths: Paths, tmp_path: Path) 
 
     def saved(conn) -> dict[str, set[str]]:
         result: dict[str, set[str]] = {}
-        for name, transaction_id in conn.execute("SELECT account_name, transaction_id FROM transactions"):
+        for name, transaction_id in conn.execute("SELECT short_name, transaction_id FROM transactions JOIN accounts ON id = account_id"):
             result.setdefault(name, set()).add(transaction_id)
         return result
 
@@ -231,10 +231,10 @@ def test_savings_in_a_sofi_statement_move_with_it(paths: Paths, tmp_path: Path) 
         before = saved(conn)
         assert set(before) == {"bank", "savings"}
         with transaction(conn):
-            target = create_account(conn, "sofi_bank", "Joint")
+            target = create_account(conn, 1, "sofi_bank", "Joint")
             move_statement(conn, hash_file(file), target)
         expected = {"bank-2": before["bank"], "bank-2-savings": before["savings"]}
         assert saved(conn) == expected
         assert parse_file(conn, paths, file, "sofi", "bank", force=True)
         assert saved(conn) == expected
-        assert {"sofi/bank-2", "sofi/bank-2-savings"} <= {account.id for account in list_accounts(conn)}
+        assert {"sofi/bank-2", "sofi/bank-2-savings"} <= {account.slug for account in list_accounts(conn)}

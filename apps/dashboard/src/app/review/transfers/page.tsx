@@ -2,7 +2,6 @@
 
 import { useSearchParams } from "next/navigation";
 import DataPage from "@/components/layout/data-page";
-import { useAccountLabels } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatDate } from "@/lib/date";
 import { count } from "@/lib/statements";
@@ -29,7 +28,6 @@ function dayGap(first: string, second: string): string {
 
 export default function TransfersPage() {
   const searchParams = useSearchParams();
-  const accountLabel = useAccountLabels();
 
   return (
     <DataPage<TransferReview> title="Review" path={`/api/review/transfers?${searchParams}`}>
@@ -176,8 +174,8 @@ export default function TransfersPage() {
                                     <TableCell className="font-mono tabular-nums font-medium">
                                       {formatCurrency(pair.amount)}
                                     </TableCell>
-                                    <TableCell>{accountLabel(fromAcct)}</TableCell>
-                                    <TableCell>{accountLabel(toAcct)}</TableCell>
+                                    <TableCell>{fromAcct.name}</TableCell>
+                                    <TableCell>{toAcct.name}</TableCell>
                                     <TableCell>
                                       {pair.is_internal_payment ? (
                                         <Badge variant="secondary">Card payment</Badge>

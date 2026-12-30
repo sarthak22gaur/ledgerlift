@@ -3,12 +3,11 @@
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useAccountLabels } from "@/lib/api";
-import type { NamedAccount } from "@/lib/statements";
+import type { NamedAccount } from "@/server/data/types";
 
 /** What the API takes: an account that exists, or the type and name of a new one. */
 export type ChosenAccount =
-  | { institution: string; account: string }
+  | { id: number }
   | { statement_type?: string; name?: string };
 
 type AccountChoiceProps = {
@@ -24,15 +23,13 @@ type AccountChoiceProps = {
 /** Pick one of the user's accounts, or name a new one. */
 export function AccountChoice({ accounts, newAccounts, current, submitLabel, busy, onChoose, onCancel }: AccountChoiceProps) {
   const id = useId();
-  const accountLabel = useAccountLabels();
-  const key = (account: NamedAccount) => `${account.institution}/${account.account}`;
-  const [selected, setSelected] = useState(current ? key(current) : accounts.length ? "" : "new-0");
+  const [selected, setSelected] = useState(current ? String(current.id) : accounts.length ? "" : "new-0");
   const [names, setNames] = useState(newAccounts.map((account) => account.name));
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    const account = accounts.find((candidate) => key(candidate) === selected);
-    if (account) return onChoose({ institution: account.institution, account: account.account });
+    const account = accounts.find((candidate) => String(candidate.id) === selected);
+    if (account) return onChoose({ id: account.id });
     const index = Number(selected.replace("new-", ""));
     const name = names[index].trim();
     onChoose({ statement_type: newAccounts[index].statement_type, ...(name ? { name } : {}) });
@@ -57,7 +54,7 @@ export function AccountChoice({ accounts, newAccounts, current, submitLabel, bus
     <form onSubmit={submit} className="space-y-3">
       <fieldset className="space-y-2" disabled={busy}>
         <legend className="mb-2 text-sm font-medium">Which account is this?</legend>
-        {accounts.map((account) => <div key={key(account)}>{option(key(account), account.name ?? accountLabel(key(account)))}</div>)}
+        {accounts.map((account) => <div key={account.id}>{option(String(account.id), account.name)}</div>)}
         {newAccounts.map((account, index) => (
           <div key={index} className="space-y-2">
             {option(`new-${index}`, newAccounts.length > 1 ? `A new ${account.label}` : "A new account")}

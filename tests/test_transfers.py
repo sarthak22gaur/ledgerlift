@@ -11,6 +11,9 @@ from ledgerlift.enrich.transfers import filter_net_transactions, match_transfer_
 from ledgerlift.models import CanonicalTransaction, Direction, TransactionType
 
 
+_ACCOUNT_IDS = {("amex", "credit"): 1, ("capitalone", "credit"): 2, ("chase", "checking"): 3, ("chase", "credit"): 4, ("wealthfront", "cash"): 5}
+
+
 def _make_txn(
     txn_id: str,
     institution: str,
@@ -26,8 +29,7 @@ def _make_txn(
         transaction_id=txn_id,
         source_file_hash="hash",
         source_file_path="/test.pdf",
-        institution=institution,
-        account_name=account_name,
+        account_id=_ACCOUNT_IDS[institution, account_name],
         account_type=account_name,
         transaction_date=txn_date,
         description_raw=description,

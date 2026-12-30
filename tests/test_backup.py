@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from ledgerlift import backup
 from ledgerlift.backup import BackupError
+from ledgerlift.accounts import account_of_folder
 from ledgerlift.cli import cli
 from ledgerlift.paths import Paths, resolve_paths
 from ledgerlift.store import get_connection, init_db
@@ -38,19 +39,20 @@ def fill(paths: Paths, name: str = "a") -> None:
     statement.write_bytes(f"synthetic {name}".encode())
     init_db(paths=paths)
     with closing(get_connection(paths.db)) as conn, conn:
+        account_id = account_of_folder(conn, "chase", "checking").id
         conn.execute(
-            "INSERT INTO source_files (file_hash, relative_path, institution, account_name)"
-            " VALUES (?, ?, 'chase', 'checking')", (name, relative))
+            "INSERT INTO source_files (file_hash, relative_path, account_id) VALUES (?, ?, ?)",
+            (name, relative, account_id))
         conn.execute(
-            "INSERT INTO statements (id, source_file_hash, institution, account_name, account_type,"
-            " parser_name, parser_version) VALUES (?, ?, 'chase', 'checking', 'checking', 'p', '1')",
+            "INSERT INTO statements (id, source_file_hash, account_type, parser_name, parser_version)"
+            " VALUES (?, ?, 'checking', 'p', '1')",
             (f"s-{name}", name))
         conn.execute(
-            "INSERT INTO transactions (transaction_id, source_file_hash, statement_id, institution,"
-            " account_name, account_type, transaction_date, description_raw, description_normalized,"
+            "INSERT INTO transactions (transaction_id, source_file_hash, statement_id,"
+            " account_id, account_type, transaction_date, description_raw, description_normalized,"
             " amount, direction, parser_name, parser_version, import_timestamp) VALUES (?, ?, ?,"
-            " 'chase', 'checking', 'checking', '2026-01-05', 'Shop', 'Shop', -4.5, 'debit', 'p', '1',"
-            " '2026-02-01')", (f"t-{name}", name, f"s-{name}"))
+            " ?, 'checking', '2026-01-05', 'Shop', 'Shop', -4.5, 'debit', 'p', '1',"
+            " '2026-02-01')", (f"t-{name}", name, f"s-{name}", account_id))
         conn.execute("INSERT INTO merchant_overrides (id, pattern, merchant) VALUES (?, 'shop', 'Shop')", (name,))
 
 
@@ -258,7 +260,7 @@ def test_adopt_copies_a_checkout_and_leaves_it_alone(
     before = contents(old.db)
     with closing(get_connection(old.db)) if open_elsewhere else nullcontext() as other:
         if other:
-            other.execute("INSERT INTO accounts (institution, account_name) VALUES ('late', 'write')")
+            other.execute("INSERT INTO accounts (institution, short_name) VALUES ('late', 'write')")
             other.commit()
             before["accounts"] = [tuple(r) for r in other.execute("SELECT * FROM accounts")]
         files = tree(tmp_path)
@@ -295,7 +297,7 @@ def test_manifest_records_versions_and_counts(archive: Path) -> None:
     with zipfile.ZipFile(archive) as zf:
         manifest = json.loads(zf.read("manifest.json"))
         assert "raw/chase/checking/2026/a é.pdf" in zf.namelist()
-    assert manifest["schema_version"] == 4
+    assert manifest["schema_version"] == 5
     assert manifest["counts"]["transactions"] == manifest["counts"]["raw files"] == 1
 
 

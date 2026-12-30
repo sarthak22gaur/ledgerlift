@@ -23,16 +23,13 @@ def _make_txn(
     amount: Decimal = Decimal("-50.00"),
     direction: Direction = Direction.DEBIT,
     transaction_type: TransactionType = TransactionType.PURCHASE,
-    institution: str = "chase",
-    account_name: str = "checking",
 ) -> CanonicalTransaction:
     return CanonicalTransaction(
         transaction_id="test123",
         source_file_hash="hash123",
         source_file_path="/test.pdf",
-        institution=institution,
-        account_name=account_name,
-        account_type=account_name,
+        account_id=1,
+        account_type="checking",
         transaction_date=date(2025, 3, 15),
         description_raw=description,
         description_normalized=description,

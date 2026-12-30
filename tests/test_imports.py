@@ -201,7 +201,7 @@ def test_two_cards_of_one_type_stay_separate(app: App, tmp_path: Path) -> None:
     items = app.add(second)
     item = items[second.name]
     assert item["state"] == "needs_account"
-    assert [a["account"] for a in item["accounts"]] == ["credit"]
+    assert [a["name"] for a in item["accounts"]] == ["Chase credit card ••1234"]
     [suggested] = item["new_accounts"]
     assert suggested["name"] == "Chase credit card ••7777"
     app.change(item, account={"statement_type": suggested["statement_type"], "name": "Travel card"})
@@ -212,27 +212,28 @@ def test_two_cards_of_one_type_stay_separate(app: App, tmp_path: Path) -> None:
     assert app.add(third)[third.name]["account"]["name"] == "Travel card"
     app.start()
 
-    assert {(row["account_name"], row["statement_start_date"]) for row in app.statements()} == {
-        ("checking", "2025-01-01"), ("credit", "2025-01-01"),
-        ("credit-7777", "2025-01-01"), ("credit-7777", "2025-03-01"),
+    assert {(row["account"]["name"], row["statement_start_date"]) for row in app.statements()} == {
+        ("Chase checking ••5555", "2025-01-01"), ("Chase credit card ••1234", "2025-01-01"),
+        ("Travel card", "2025-01-01"), ("Travel card", "2025-03-01"),
     }
     options = app.client.get("/api/filter-options").json()
-    assert options["accounts"] == ["chase/checking", "chase/credit", "chase/credit-7777"]
-    assert options["accountNames"]["chase/credit-7777"] == "Travel card"
+    credit, travel = app.account("chase/credit"), app.account("chase/credit-7777")
+    assert [account["id"] for account in options["accounts"]] == [app.account("chase/checking"), credit, travel]
+    assert options["accounts"][2] == {"id": travel, "name": "Travel card", "institution": "chase", "ownerId": 1}
 
-    def total(accounts: str) -> int:
-        return app.client.get("/api/transactions", params={"accounts": accounts}).json()["total"]
+    def total(*accounts: int) -> int:
+        named = ",".join(map(str, accounts))
+        return app.client.get("/api/transactions", params={"accounts": named}).json()["total"]
 
-    assert (total("chase/credit"), total("chase/credit-7777"), total("credit")) == (2, 3, 2)
+    assert (total(credit), total(travel), total(credit, travel)) == (2, 3, 5)
     with closing(get_connection(app.paths.db)) as conn:
-        covered = {(a.institution, a.account_name): a for a in analyze_coverage(conn)}
-        assert len(covered) == 3
+        assert len(analyze_coverage(conn)) == 3
         paid = conn.execute(
-            "SELECT card.account_name, bank.transaction_date FROM transactions card "
+            "SELECT card.account_id, bank.transaction_date FROM transactions card "
             "JOIN transactions bank ON bank.transfer_pair_id = card.transfer_pair_id "
-            "WHERE card.account_type = 'credit' AND bank.account_name = 'checking' ORDER BY 1"
+            "WHERE card.account_type = 'credit' AND bank.account_type = 'checking' ORDER BY 1"
         ).fetchall()
-        assert [tuple(row) for row in paid] == [("credit", "2025-01-10"), ("credit-7777", "2025-01-13")]
+        assert [tuple(row) for row in paid] == [(credit, "2025-01-10"), (travel, "2025-01-13")]
     assert app.client.post("/api/reprocess").status_code == 202
     before = app.ledger()
     app.wait()
@@ -245,9 +246,9 @@ def test_an_unknown_card_can_belong_to_a_known_account(app: App, tmp_path: Path)
     app.start()
     renewed = _card(tmp_path, last4="8888", period=FEBRUARY)
     item = app.add(renewed)[renewed.name]
-    app.change(item, account={"institution": "chase", "account": "credit"})
+    app.change(item, account={"id": app.account("chase/credit")})
     assert app.start()[renewed.name]["state"] == "imported"
-    [account] = [a for a in app.client.get("/api/rules").json()["accounts"] if a["account"] == "credit"]
+    [account] = app.client.get("/api/rules").json()["accounts"]
     assert account["numbers"] == ["1234", "8888"]
 
 
@@ -259,7 +260,7 @@ def test_two_new_cards_in_one_batch_ask_once(app: App, tmp_path: Path) -> None:
     items = app.change(item, account={"statement_type": "chase_credit", "name": ""})
     assert {item["state"] for item in items.values()} == {"ready"}
     app.start()
-    assert len({row["account_name"] for row in app.statements()}) == 2
+    assert len({row["account"]["id"] for row in app.statements()}) == 2
 
 
 def test_two_cards_in_one_account_can_cover_the_same_days(app: App, tmp_path: Path) -> None:
@@ -278,7 +279,7 @@ def test_a_number_that_is_new_for_the_account_is_shown(app: App, tmp_path: Path)
     item = app.add(file)[file.name]
     assert item["state"] == "ready" and item["new_numbers"] == ["4567", "8901"]
     app.start()
-    [account] = [a for a in app.client.get("/api/rules/accounts").json()["accounts"] if a["account"] == "bank"]
+    [account] = [a for a in app.client.get("/api/rules/accounts").json()["accounts"] if a["id"] == app.account("sofi/bank")]
     assert account["numbers"] == ["4567", "8901"]
 
 
@@ -295,10 +296,10 @@ def test_accounts_are_edited_as_a_whole(app: App) -> None:
     assert status == 200
     [account] = body["accounts"]
     assert account == {
-        "id": "chase/credit", "institution": "chase", "account": "credit", "statement_type": "chase_credit",
+        "id": account["id"], "name": "Travel", "institution": "chase", "ownerId": 1, "statement_type": "chase_credit",
         "display_name": "Travel", "numbers": ["1234", "8888"], "opened_date": "2020-01-31", "statements": 0,
     }
-    key = {"institution": "chase", "account": "credit"}
+    key = {"id": account["id"]}
     for _ in range(3):  # saving again adds nothing, with or without a number
         status, body = _save_account(app, **key, display_name="Trips", numbers=[])
         assert status == 200 and len(body["accounts"]) == 1
@@ -307,13 +308,13 @@ def test_accounts_are_edited_as_a_whole(app: App) -> None:
     assert account["statement_type"] == "chase_credit"  # which can't be lost
     assert _save_account(app, **key, statement_type="chase_checking")[0] == 409
     _, body = _save_account(app, statement_type="chase_credit", numbers=["7777"])
-    assert [(a["account"], a["display_name"]) for a in body["accounts"]] == [
-        ("credit", "Trips"), ("credit-7777", "Chase credit card ••7777"),
+    assert [(a["name"], a["display_name"]) for a in body["accounts"]] == [
+        ("Trips", "Trips"), ("Chase credit card ••7777", "Chase credit card ••7777"),
     ]
 
 
 @pytest.mark.parametrize("entry", [
-    {}, {"account": "credit"}, {"statement_type": "unknown"}, {"institution": "chase"},
+    {}, {"id": "1"}, {"statement_type": "unknown"}, {"institution": "chase"},
     {"statement_type": "chase_credit", "opened_date": "31.1.2020"},
     {"statement_type": "chase_credit", "numbers": ["12 34"]}, {"statement_type": "chase_credit", "numbers": "1234"},
 ])
@@ -327,10 +328,10 @@ def test_only_an_account_without_statements_can_be_deleted(app: App, tmp_path: P
     app.add(_card(tmp_path))
     app.start()
     _save_account(app, statement_type="amex_credit")
-    in_use = app.client.delete("/api/rules/accounts?institution=chase&account=credit")
+    in_use = app.client.delete(f"/api/rules/accounts?id={app.account('chase/credit')}")
     assert in_use.status_code == 409 and "has statements" in in_use.json()["error"]["message"]
-    left = app.client.delete("/api/rules/accounts?institution=amex&account=credit").json()["accounts"]
-    assert [account["id"] for account in left] == ["chase/credit"] and len(app.ledger()) == 1
+    left = app.client.delete(f"/api/rules/accounts?id={app.account('amex/credit')}").json()["accounts"]
+    assert [account["id"] for account in left] == [app.account("chase/credit")] and len(app.ledger()) == 1
 
 
 # --- Statements without transactions --------------------------------------------
@@ -385,17 +386,17 @@ def test_changing_an_account_and_reprocessing_keeps_one_statement_and_the_ids(ap
     app.client.post("/api/reprocess")
     app.wait()
     [after] = app.statements()
-    assert after["account_name"] == moved[0][0] and app.ledger() == moved
+    assert after["account"]["name"] == "Other card" and app.ledger() == moved
     assert after["statement_id"] == statement["statement_id"]
 
 
 def test_a_statement_only_moves_to_an_account_of_its_kind(app: App, tmp_path: Path) -> None:
     app.add(_card(tmp_path), chase_checking(tmp_path, "5555", JANUARY, [(date(2025, 1, 2), "PAYROLL", 100)]))
     app.start()
-    statement = next(row for row in app.statements() if row["account_name"] == "credit")
+    statement = next(row for row in app.statements() if row["account"]["id"] == app.account("chase/credit"))
     response = app.client.patch(
         f"/api/statements/{statement['file_hash']}",
-        content=json.dumps({"account": {"institution": "chase", "account": "checking"}}),
+        content=json.dumps({"account": {"id": app.account("chase/checking")}}),
     )
     assert response.status_code == 409 and "kind of account" in response.json()["error"]["message"]
 
@@ -407,8 +408,8 @@ def test_moving_a_statement_to_days_that_are_covered_has_to_be_confirmed(app: Ap
     app.change(app.add(second)["again.pdf"], account={"statement_type": "chase_credit", "name": "Two"})
     app.start()
     before = app.ledger()
-    statement = next(row for row in app.statements() if row["account_name"] != "credit")
-    target = {"institution": "chase", "account": "credit"}
+    statement = next(row for row in app.statements() if row["account"]["name"] == "Two")
+    target = {"id": app.account("chase/credit")}
     assert _move(app, statement, **target) == {"questions": [], "covered": True} and app.ledger() == before
     response = app.client.patch(
         f"/api/statements/{statement['file_hash']}", content=json.dumps({"account": target, "anyway": True})

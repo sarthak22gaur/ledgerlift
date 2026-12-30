@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from collections import Counter
 from contextlib import closing
 from datetime import date, timedelta
@@ -14,7 +13,6 @@ import pytest
 from ledgerlift import pipeline
 from ledgerlift.cli import cli
 from ledgerlift.store import get_connection
-from tests import v3_ledger
 from tests.conftest import App
 from tests.statement_files import amex, chase_card, month
 
@@ -50,14 +48,6 @@ def _reprocess(app: App, name: str) -> str | None:
     problem = app.client.post(f"/api/statements/{_file(app, name)['file_hash']}/reprocess").json()["problem"]
     app.wait()
     return problem
-
-
-def _move(app: App, file: str, **account) -> None:
-    response = app.client.patch(
-        f"/api/statements/{_file(app, file)['file_hash']}", content=json.dumps({"account": account})
-    )
-    assert response.json() == {"questions": [], "covered": False}
-    app.wait()
 
 
 def _override(app: App, transaction_id: str, category: str = "Gifts") -> None:
@@ -224,7 +214,7 @@ def test_moving_one_of_two_files_leaves_both_accounts_correct(app: App, tmp_path
     # Moved back, the shared purchase is one again and its override survives.
     response = app.client.patch(
         f"/api/statements/{_file(app, name)['file_hash']}",
-        content=json.dumps({"account": {"institution": "amex", "account": "credit"}}),
+        content=json.dumps({"account": {"id": app.account("amex/credit")}}),
     )
     assert response.json() == {"questions": [], "covered": False}
     app.wait()
@@ -356,276 +346,33 @@ def test_any_order_of_overlapping_exports_gives_the_true_purchases(app: App, tmp
         assert {row[-1] for row in app.ledger()} <= {row[-1] for row in ids}
 
 
-# --- Ledgers from before files were compared ------------------------------------
-
-
-@pytest.fixture
-def doubled(paths, tmp_path: Path) -> list[Path]:
-    """A version 3 ledger that counts January 28 twice."""
-    v3_ledger.create(paths.db)
-    files = [amex(tmp_path, "a.csv", EARLIER), amex(tmp_path, "b.csv", LATER)]
-    for file in files:
-        v3_ledger.add_file(paths, file, "amex_credit")
-    return files
-
-
-def _shared_ids(paths) -> list[str]:
-    """The IDs of the purchase that is there twice, the one imported first in front."""
-    with closing(sqlite3.connect(paths.db)) as conn:
-        return [r[0] for r in conn.execute("SELECT transaction_id FROM transactions WHERE amount = -200 ORDER BY rowid")]
-
-
-def _override_v3(paths, transaction_id: str, category: str) -> None:
-    with closing(sqlite3.connect(paths.db)) as conn, conn:
-        conn.execute("INSERT INTO category_overrides (id, transaction_id, category) VALUES (?, ?, ?)",
-                     (category, transaction_id, category))
-
-
-@pytest.mark.parametrize("overridden", [None, 0, 1])
-def test_the_overlap_check_fixes_a_doubled_ledger(paths, doubled, start_app, overridden: int | None) -> None:
-    ids = _shared_ids(paths)
-    if overridden is not None:
-        _override_v3(paths, ids[overridden], "Gifts")
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        assert _amounts(app) == [25, 50, 200, 200]  # upgrading alone changes no totals
-        [found] = client.get("/api/statements/overlaps").json()["accounts"]
-        assert (found["institution"], found["account"], found["questions"]) == ("amex", "credit", [])
-        assert [row["description"] for row in found["repeated"]] == ["FURNITURE"]
-        assert _amounts(app) == [25, 50, 200, 200]  # and neither does looking
-
-        assert client.post("/api/statements/overlaps", content="{}").status_code == 200
-        app.wait()
-        assert _amounts(app) == [25, 50, 200]
-        assert [row[-1] for row in app.ledger() if row[3] == -200] == [ids[overridden or 0]]
-        if overridden is not None:
-            assert _category_of(app, ids[overridden]) == "Gifts"
-        assert client.get("/api/statements/overlaps").json() == {"accounts": []}
-        fixed = app.ledger()
-        for name in ("a.csv", "b.csv"):
-            assert _reprocess(app, name) is None and app.ledger() == fixed
-
-
-@pytest.mark.parametrize("answer", ["first", "second"])
-def test_the_overlap_check_asks_which_override_to_keep(paths, doubled, start_app, answer: str) -> None:
-    ids = _shared_ids(paths)
-    _override_v3(paths, ids[0], "Gifts")
-    _override_v3(paths, ids[1], "Home")
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        [found] = client.get("/api/statements/overlaps").json()["accounts"]
-        [question] = found["questions"]
-        assert question["kind"] == "override"
-        assert [(p["ledger"]["override"], p["file"]["override"]) for p in question["pairs"]] == [("Gifts", "Home")]
-        client.post("/api/statements/overlaps", content=json.dumps({"answers": {question["id"]: answer}}))
-        app.wait()
-        kept = ids[answer == "second"]
-        assert [row[-1] for row in app.ledger() if row[3] == -200] == [kept]
-        assert _category_of(app, kept) == ("Gifts" if answer == "first" else "Home")
-        with closing(get_connection(paths.db)) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM category_overrides").fetchone()[0] == 2
-
-
-def test_files_added_after_the_upgrade_are_not_checked_again(paths, doubled, start_app, tmp_path: Path) -> None:
-    """Their questions were answered when they were added."""
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        file = amex(tmp_path, "c.csv", [(day(9, 2), "BOOK SHOP", 25, None), (day(10, 2), "SHOES", 80, "8")])
-        item = app.add(file)["c.csv"]
-        [question] = item["questions"]
-        app.change(item, answers={question["id"]: "different"})
+@pytest.mark.parametrize("references", [("7", None), (None, "7")], ids=["not in the last file", "not in the first file"])
+def test_a_reference_from_any_file_identifies_a_purchase(app: App, tmp_path: Path, references) -> None:
+    """The file that owns the purchase needn't be the one that says its reference."""
+    for number, reference in enumerate(references):
+        name = f"{number}.csv"
+        item = app.add(amex(tmp_path, name, [(day(20), "COFFEE BAR", 4, reference), (day(26 + number), f"END {number}", 1, None)]))[name]
+        app.change(item, answers={question["id"]: "same" for question in item.get("questions", [])})
         app.start()
-        [found] = client.get("/api/statements/overlaps").json()["accounts"]
-        assert found["files"] == 3 and not found["questions"]
-        client.post("/api/statements/overlaps", content="{}")
-        assert _amounts(app) == [25, 25, 50, 80, 200]
-
-
-# January 28 is in all three. This one is added after the upgrade.
-LATEST = [(day(28), "FURNITURE", 200, "2"), (day(9, 2), "BOOKS", 25, "3"), (day(20, 2), "SHOES", 80, "4")]
-
-
-def _overlaps(app: App, answers: dict | None = None) -> list[dict]:
-    """What the overlap check finds. With answers, even empty ones, it also merges."""
-    url = "/api/statements/overlaps"
-    response = app.client.get(url) if answers is None else app.client.post(url, content=json.dumps({"answers": answers}))
-    assert response.status_code == 200, response.text
-    app.wait()
-    return response.json()["accounts"]
-
-
-@pytest.mark.parametrize("change", [None, "remove a.csv", "remove b.csv", "move a.csv", "move b.csv"])
-def test_a_later_file_takes_part_in_the_overlap_check(paths, doubled, start_app, tmp_path: Path, change: str | None) -> None:
-    """It can own a repeated purchase, or be the only file left that has it."""
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        app.add(amex(tmp_path, "c.csv", LATEST))
-        app.start()
-        action, _, name = (change or "").partition(" ")
-        if action == "remove":
-            _remove(app, name)
-        elif action == "move":
-            _move(app, name, statement_type="amex_credit", name="Second card")
-        _overlaps(app)
-        assert all(not account["questions"] for account in _overlaps(app, {}))
-        expected = [25, 80, 200] + ([50] if change not in ("remove a.csv", "move a.csv") else [])
-        assert sorted(-row[3] for row in app.ledger() if row[0] == "credit") == sorted(expected)
-        assert _overlaps(app) == []
-
-
-def test_different_purchases_are_not_asked_about_again(paths, doubled, start_app, tmp_path: Path) -> None:
-    """Whether that was said when a file was added or in the check itself."""
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        item = app.add(amex(tmp_path, "c.csv", [(day(9, 2), "BOOK SHOP", 25, None), (day(20, 2), "SHOES", 80, "8")]))["c.csv"]
-        app.change(item, answers={question["id"]: "different" for question in item["questions"]})
-        app.start()
-        _remove(app, "a.csv")
-        assert _overlaps(app) == []
-        assert _amounts(app) == [25, 25, 80, 200]
-
-
-def test_an_answer_holds_for_a_purchase_merged_in_the_same_check(paths, start_app, tmp_path: Path) -> None:
-    """"Different" was said about b's diner. The check merges that into a's, which is then not c's either."""
-    diner = (day(20), "DINER", 40, None)
-    v3_ledger.create(paths.db)
-    v3_ledger.add_file(paths, amex(tmp_path, "a.csv", [(day(1), "ONE", 1, None), diner]), "amex_credit")
-    v3_ledger.add_file(paths, amex(tmp_path, "b.csv", [(day(10), "TWO", 2, None), diner, (day(28), "THREE", 3, None)]), "amex_credit")
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        # a.csv ends before this day, so the question is only about b's.
-        item = app.add(amex(tmp_path, "c.csv", [(day(15), "FOUR", 4, None), (day(22), "DINER", 40, None), (day(30), "FIVE", 5, None)]))["c.csv"]
-        [question] = item["questions"]
-        assert len(question["pairs"]) == 1
-        app.change(item, answers={question["id"]: "different"})
-        app.start()
-        [found] = _overlaps(app, {})
-        assert found["questions"] == [] and len(found["repeated"]) == 1
-        assert _amounts(app) == [1, 2, 3, 4, 5, 40, 40] and _overlaps(app) == []
-
-
-@pytest.mark.parametrize("with_both", [True, False])
-def test_an_answer_given_in_the_check_is_remembered(paths, start_app, tmp_path: Path, with_both: bool) -> None:
-    """For the files after it, and in the next check. Another file can have both purchases."""
-    v3_ledger.create(paths.db)
-    one, other = (day(20), "PENDING DINER", 40, None), (day(20), "DINER 0042", 40, None)
-    for number, rows in enumerate([[one], [other], *([[one, other]] if with_both else [])]):
-        v3_ledger.add_file(paths, amex(tmp_path, f"{number}.csv", [(day(1 + number), "START", 1 + number, None), *rows, (day(28), "END", 9, None)]), "amex_credit")
-    v3_ledger.add_file(paths, amex(tmp_path, "later.csv", [(day(1, 5), "LATER", 7, None)]), "amex_credit")
-    _unlink(paths, "LATER", "later.csv")  # so that the check isn't finished after this
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        [found] = _overlaps(app, {})
-        [question] = found["questions"]
-        assert [account["questions"] for account in _overlaps(app, {question["id"]: "different"})] == [[]]
-        assert _amounts(app) == [1, 2, *([3] if with_both else []), 7, 9, 40, 40]
-        [left] = _overlaps(app)
-        assert left["unlinked"] and not left["questions"] and not left["repeated"]
-
-
-def test_nothing_is_merged_while_a_question_is_open(paths, start_app, tmp_path: Path) -> None:
-    v3_ledger.create(paths.db)
-    rows = [*EARLIER, (day(20), "PENDING DINER", 40, None)], [*EARLIER, (day(20), "DINER 0042", 40, None), (day(30), "END", 1, "9")]
-    for name, content in zip(("a.csv", "b.csv"), rows):
-        v3_ledger.add_file(paths, amex(tmp_path, name, content), "amex_credit")
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        before = app.ledger()
-        [found] = _overlaps(app, {})
-        [question] = found["questions"]
-        assert app.ledger() == before
-        assert [a["questions"] for a in _overlaps(app, {question["id"]: "different"})] == [[]]
-        assert _amounts(app) == [1, 40, 40, 50, 200] and _overlaps(app) == []
-
-
-def _unlink(paths, description: str, name: str) -> None:
-    """Lose a source row, so that the upgrade can't tell which row is which transaction."""
-    with closing(sqlite3.connect(paths.db)) as conn, conn:
-        assert conn.execute(
-            "DELETE FROM raw_transactions WHERE description = ? AND statement_id IN (SELECT s.id FROM statements s "
-            "JOIN source_files f ON f.file_hash = s.source_file_hash WHERE f.relative_path LIKE '%' || ?)", (description, name),
-        ).rowcount == 1
-
-
-@pytest.mark.parametrize("name", ["a.csv", "b.csv"])
-def test_a_file_without_links_is_read_again_before_it_is_compared(paths, doubled, start_app, name: str) -> None:
-    _unlink(paths, "FURNITURE", name)
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        before = app.ledger()
-        [found] = _overlaps(app)
-        assert [file["name"] for file in found["unlinked"]] == [name] and not found["repeated"]
-        _overlaps(app, {})
-        assert app.ledger() == before
-        assert _reprocess(app, name) is None and app.ledger() == before
-        [found] = _overlaps(app, {})
-        assert len(found["repeated"]) == 1 and _amounts(app) == [25, 50, 200]
-        _remove(app, "a.csv" if name == "b.csv" else "b.csv")
-        assert -200 in {row[3] for row in app.ledger()}
-
-
-def test_moving_to_a_file_without_links_asks_to_read_that_one_first(paths, doubled, start_app, tmp_path: Path) -> None:
-    _unlink(paths, "GROCER", "a.csv")
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        item = app.add(amex(tmp_path, "c.csv", LATEST))["c.csv"]
-        app.change(item, account={"statement_type": "amex_credit", "name": "Second card"})
-        app.start()
-        _remove(app, "b.csv")
-        before, file = app.ledger(), _file(app, "c.csv")
-        response = app.client.patch(f"/api/statements/{file['file_hash']}", content=json.dumps(
-            {"account": {"institution": "amex", "account": "credit"}}
-        ))
-        assert response.status_code == 409 and "Read a.csv again first" in response.json()["error"]["message"]
-        assert app.ledger() == before
-        assert _reprocess(app, "a.csv") is None
-        _move(app, "c.csv", institution="amex", account="credit")
-        assert _amounts(app) == [25, 50, 80, 200]
-
-
-COFFEE = (day(20), "COFFEE", 4)
-
-
-@pytest.mark.parametrize(("first", "second", "later"), [
-    ([None, "15"], ["7", "15"], [None, None]),  # the owner of a purchase doesn't say its reference
-    (["13", None], ["13", None], [None, None]),  # two transactions with one reference are one purchase
-], ids=["hidden reference", "shared reference"])
-def test_references_from_every_file_count(paths, start_app, tmp_path: Path, first, second, later) -> None:
-    v3_ledger.create(paths.db)
-    for name, references, end in (("a.csv", first, 27), ("b.csv", second, 26)):
-        rows = [*((*COFFEE, r) for r in references), (day(end), f"END {end}", 1, None)]
-        v3_ledger.add_file(paths, amex(tmp_path, name, rows), "amex_credit")
-    with start_app() as client:
-        app = App(paths, client)
-        app.wait()
-        app.add(amex(tmp_path, "c.csv", [*((*COFFEE, r) for r in later), (day(28), "END 28", 1, None)]))
-        app.start()
-        _overlaps(app, {})
-        assert _amounts(app) == [1, 1, 1, 4, 4]
+    assert _amounts(app) == [1, 1, 4]
+    item = app.add(amex(tmp_path, "c.csv", [(day(20), "SQ *CB 0042", 4, "7"), (day(28), "END 2", 1, None)]))["c.csv"]
+    assert item["state"] == "ready"
+    app.start()
+    assert _amounts(app) == [1, 1, 1, 4]
 
 
 @pytest.mark.parametrize("seed", range(24))
-def test_any_history_of_an_upgraded_ledger_ends_with_the_true_purchases(paths, tmp_path: Path, seed: int) -> None:
-    """Files added, moved, removed and read again in any order, with the check in between.
+def test_any_history_of_two_accounts_ends_with_the_true_purchases(paths, tmp_path: Path, seed: int) -> None:
+    """Files added, moved, removed and read again in any order.
 
-    Some have references and some don't, and some lost their links. The answers are true.
+    Some have references and some don't. The answers are true.
     """
     import random
 
-    from ledgerlift.accounts import create_account
+    from ledgerlift.accounts import account_of_folder, create_account, first_person
     from ledgerlift.hashing import hash_file
     from ledgerlift.linking import NeedsAnswers
-    from ledgerlift.services import NotPossible, imports, statements
+    from ledgerlift.services import imports, statements
     from ledgerlift.store import init_db, transaction
 
     rng = random.Random(seed)
@@ -637,12 +384,7 @@ def test_any_history_of_an_upgraded_ledger_ends_with_the_true_purchases(paths, t
         rows = [(*history[n][:3], history[n][3] if rng.random() < 0.6 else None) for n in sorted(held)]
         file = amex(tmp_path, f"{number}.csv", [*rows, (day(start + 8), f"ONLY {number}", 100 + number, None)])
         files[hash_file(file)] = file, held
-    v3_ledger.create(paths.db)
-    accounts = dict.fromkeys(list(files)[:3], "credit")
-    for file_hash in accounts:
-        v3_ledger.add_file(paths, files[file_hash][0], "amex_credit")
-    if seed % 2:
-        _unlink(paths, "ONLY 1", "1.csv")
+    accounts: dict[str, int] = {}
     init_db(paths=paths)
 
     def answer(questions) -> dict[str, str]:
@@ -653,16 +395,17 @@ def test_any_history_of_an_upgraded_ledger_ends_with_the_true_purchases(paths, t
 
     with closing(get_connection(paths.db)) as conn:
         with transaction(conn):
-            other = create_account(conn, "amex_credit", "Other").name
+            first = account_of_folder(conn, "amex", "credit").id
+            other = create_account(conn, first_person(conn), "amex_credit", "Other").id
 
         def saved() -> Counter:
             return Counter(tuple(row) for row in conn.execute(
-                "SELECT account_name, transaction_date, description_normalized, -amount FROM transactions"
+                "SELECT account_id, transaction_date, description_normalized, -amount FROM transactions"
             ))
 
         def true() -> Counter:
             result: Counter = Counter()
-            for account in ("credit", other):
+            for account in (first, other):
                 held = [files[file][1] for file, name in accounts.items() if name == account]
                 result.update((account, history[n][0].isoformat(), *history[n][1:3]) for n in set().union(*held))
             return result
@@ -670,40 +413,31 @@ def test_any_history_of_an_upgraded_ledger_ends_with_the_true_purchases(paths, t
         def purchases() -> Counter:
             return Counter({row: n for row, n in saved().items() if not row[2].startswith("ONLY")})
 
-        def check_overlaps() -> None:
-            given: dict[str, str] = {}
-            while questions := [q for found in statements.merge_repeats(conn, given) for q in found.questions]:
-                assert not {q.id for q in questions} & given.keys()
-                given |= answer(questions)
-
-        def move(file_hash: str, target: str) -> None:
+        def move(file_hash: str, target: int) -> None:
             given: dict[str, str] = {}
             while True:
                 try:
-                    return statements.change_account(conn, paths, file_hash, ("amex", target), answers=given)
+                    return statements.change_account(conn, paths, file_hash, target, answers=given)
                 except NeedsAnswers as exc:
                     given |= answer(exc.questions)
-                except NotPossible as exc:
-                    assert "again first" in str(exc)
-                    statements.reprocess(conn, paths, next(f for f in files if files[f][0].name == "1.csv"))
 
         for _ in range(12):
-            action = rng.choice(["add", "add", "move", "remove", "read again", "check"])
+            action = rng.choice(["add", "add", "move", "remove", "read again"])
             waiting = [file for file in files if file not in accounts]
             if action == "add" and waiting:
                 inbox, file_hash = imports.Inbox(paths), rng.choice(waiting)
-                account = rng.choice(["credit", other])
+                account = rng.choice([first, other])
                 item = inbox.add_copy(files[file_hash][0])
                 inbox.check(conn)
-                inbox.change(conn, item.id, account=("amex", account))
+                inbox.change(conn, item.id, account=account)
+                if item.state == "needs_answer":
+                    inbox.change(conn, item.id, answers=answer(item.questions))
                 assert item.state == "ready" and inbox.import_ready(conn, only=item.id) == 1
                 accounts[file_hash] = account
-            elif action == "check":
-                check_overlaps()
             elif accounts and action != "add":
                 file_hash = rng.choice(sorted(accounts))
                 if action == "move":
-                    accounts[file_hash] = other if accounts[file_hash] == "credit" else "credit"
+                    accounts[file_hash] = other if accounts[file_hash] == first else first
                     move(file_hash, accounts[file_hash])
                 elif action == "remove":
                     statements.remove(conn, paths, file_hash)
@@ -715,16 +449,7 @@ def test_any_history_of_an_upgraded_ledger_ends_with_the_true_purchases(paths, t
             assert not true() - purchases()  # nothing real is ever lost
         for file_hash in accounts:
             statements.reprocess(conn, paths, file_hash)
-        check_overlaps()
         assert purchases() == true()
-
-
-def test_exports_that_share_nothing_leave_nothing_to_check(paths, start_app, tmp_path: Path) -> None:
-    v3_ledger.create(paths.db)
-    for name, rows in (("a.csv", EARLIER[:1]), ("b.csv", LATER[1:])):
-        v3_ledger.add_file(paths, amex(tmp_path, name, rows), "amex_credit")
-    with start_app() as client:
-        assert client.get("/api/statements/overlaps").json() == {"accounts": []}
 
 
 # --- A normal year --------------------------------------------------------------

@@ -186,8 +186,6 @@ class WealthfrontCashPDFParser(BaseParser):
                     ending_balance = val
 
         return StatementMetadata(
-            institution="wealthfront",
-            account_name="cash",
             account_type="cash",
             statement_start_date=start_date,
             statement_end_date=end_date,

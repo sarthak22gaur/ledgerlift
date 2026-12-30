@@ -99,8 +99,9 @@ def test_runs_that_leave_files_out_keep_the_edit_pending(tmp_path: Path, paths) 
     conn = store.get_connection(db)
 
     def categories() -> set[tuple[str, str]]:
-        rows = store.list_transactions(conn)
-        return {(row["institution"], row["category_normalized"]) for row in rows}
+        return {tuple(row) for row in conn.execute(
+            "SELECT institution, category_normalized FROM transactions JOIN accounts ON accounts.id = account_id"
+        )}
 
     pipeline.enrich_all(conn, paths)
     rules.save_merchant_rule(conn, _rule("First"))

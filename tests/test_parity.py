@@ -19,8 +19,9 @@ Nine differences are intended:
   case is checked and then added by hand, so that the later calls still compare in full.
 - Among rules with equal priority, your own apply and are listed before the built-in ones.
   TypeScript listed them in the order they were added. The recorded lists are rearranged.
-- The accounts to filter by come with their institution, because two banks can both have an
-  account called credit. The recorded names are compared without it.
+- An account is described by its ID, name, bank and owner, and is filtered and sorted by its ID
+  or short name. TypeScript had the bank and short name in each row, and the results were
+  changed to match.
 - An account is one entry with all its numbers. TypeScript had one entry per number. Requests
   and lists about accounts are tested elsewhere and skipped here.
 
@@ -48,7 +49,7 @@ from ledgerlift.services import reads, rules
 from ledgerlift.services.filters import first_values, parse_filters, parse_monthly_filters, parse_page
 from ledgerlift.services.queries import NOT_UNPAIRED_CC_PAYMENT_CREDIT
 from ledgerlift.store import get_connection
-from tests.parity.scenarios import SCENARIOS, TODAY
+from tests.parity.scenarios import ACCOUNT_IDS, SCENARIOS, TODAY
 
 EXPECTED = Path(__file__).parent / "parity" / "expected"
 ORIGIN = "http://127.0.0.1:8437"
@@ -112,11 +113,6 @@ def _rule_tables(conn: sqlite3.Connection) -> dict[str, Any]:
     return {**tables, "dirty": [dict(row) for row in dirty]}
 
 
-def _with_plain_account_names(options: dict[str, Any]) -> dict[str, Any]:
-    names = sorted({value.split("/", 1)[1] for value in options["accounts"]})
-    return {key: value for key, value in options.items() if key != "accountNames"} | {"accounts": names}
-
-
 FUNCTIONS: dict[str, Callable] = {
     "parseFilters": lambda conn, text: parse_filters(_query_string(text)),
     "parseMonthlyFilters": lambda conn, text: parse_monthly_filters(_query_string(text)),
@@ -140,7 +136,7 @@ FUNCTIONS: dict[str, Callable] = {
         conn, month, filters, date.fromisoformat(today)
     ),
     "getDateRange": lambda conn: reads.date_range(conn, date.fromisoformat(TODAY)),
-    "getFilterOptions": lambda conn: _with_plain_account_names(reads.filter_options(conn)),
+    "getFilterOptions": reads.filter_options,
     "walkTransactions": _walk(reads.transactions),
     "walkMerchants": _walk(reads.all_merchants),
     "walkUnresolved": _walk(reads.unresolved_transactions),
@@ -176,15 +172,24 @@ def _same(actual: Any, expected: Any) -> bool:
     return type(actual) is type(expected) and actual == expected
 
 
+_SHORT_NAMES = {account_id: account.name for account, account_id in ACCOUNT_IDS.items()}
+
+
+def _sort_value(row: dict, sort_key: str) -> Any:
+    if sort_key == "institution":
+        return row["account"]["institution"]
+    return _SHORT_NAMES[row["account"]["id"]] if sort_key == "account" else row[sort_key]
+
+
 def _same_rows(actual: list[dict], expected: list[dict], sort_key: str, cut_off: bool = False) -> bool:
     """Compare rows in order, letting rows with an equal sort key trade places.
 
     With `cut_off`, a LIMIT ended the list, so which of the last equal rows made it is open.
     """
-    if not _same([row[sort_key] for row in actual], [row[sort_key] for row in expected]):
+    if not _same([_sort_value(row, sort_key) for row in actual], [_sort_value(row, sort_key) for row in expected]):
         return False
     start = 0
-    for _, group in itertools.groupby(expected, key=lambda row: row[sort_key]):
+    for _, group in itertools.groupby(expected, key=lambda row: _sort_value(row, sort_key)):
         size = len(list(group))
         remaining = actual[start : start + size]
         start += size
@@ -202,7 +207,7 @@ def _matches(fn: str, args: list, actual: Any, expected: Any) -> bool:
     if fn in ("walkTransactions", "walkMerchants"):
         default = "transaction_date" if fn == "walkTransactions" else "amount"
         rows = [row for page in expected for row in page["data"]]
-        sort_key = args[2] if rows and args[2] in rows[0] else default
+        sort_key = args[2] if rows and args[2] in (*rows[0], "institution") else default
         # Ties can cross from one page to the next, so compare the pages' rows together.
         return _same([_shape(page) for page in actual], [_shape(page) for page in expected]) and _same_rows(
             [row for page in actual for row in page["data"]], rows, sort_key

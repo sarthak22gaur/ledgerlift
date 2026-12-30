@@ -23,8 +23,9 @@ if _checkout is not None:
     load_dotenv(_checkout / ".env")
 
 from ledgerlift import __version__
+from ledgerlift.accounts import AccountError, accounts_by_id, split_slug
 from ledgerlift.config import LOG_DATE_FORMAT, LOG_FORMAT, LOG_NAME
-from ledgerlift.migrations import SchemaError, needs_upgrade
+from ledgerlift.migrations import SchemaError, check_version, needs_upgrade
 from ledgerlift.store import get_connection, init_db
 from ledgerlift.writer_lock import LedgerInUseError, writer_lock
 
@@ -57,6 +58,21 @@ def setup_logging(paths: Paths, verbose: bool = False, quiet: bool = False) -> N
     root_logger.addHandler(file_handler)
 
 
+class _AccountName(click.ParamType):
+    name = "bank/account"
+
+    def convert(self, value: str, param: click.Parameter | None, ctx: click.Context | None) -> tuple[str, str]:
+        try:
+            return split_slug(value) if isinstance(value, str) else value
+        except AccountError as exc:
+            self.fail(str(exc), param, ctx)
+
+
+_ACCOUNT_OPTION = click.option(
+    "--account", "-a", type=_AccountName(), default=None, help="Filter by account, such as chase/checking"
+)
+
+
 @click.group(invoke_without_command=True)
 @click.version_option(version=__version__)
 @click.option("-v", "--verbose", is_flag=True, help="Enable verbose logging")
@@ -75,8 +91,13 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool) -> None:
     paths = resolve_paths()
     try:
         recover_interrupted_swap(paths)  # before setup_logging creates folders
-    except (LedgerInUseError, OSError) as exc:
+        # These two put another ledger in its place, and keep this one.
+        if paths.db.exists() and ctx.invoked_subcommand not in ("restore", "adopt"):
+            check_version(paths.db)
+    except (LedgerInUseError, SchemaError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
+    except sqlite3.Error:
+        pass  # opening it properly says what is wrong
     setup_logging(paths, verbose, quiet or ctx.invoked_subcommand in (None, "app"))
     ctx.obj = paths
     if ctx.invoked_subcommand is None:
@@ -103,7 +124,7 @@ def app(paths: Paths, port: int | None, no_browser: bool) -> None:
         launch(paths, port, browser=not no_browser)
     except KeyboardInterrupt:  # Ctrl+C is how the app is closed
         pass
-    except (LedgerInUseError, SchemaError, yaml.YAMLError, OSError) as exc:
+    except (LedgerInUseError, SchemaError, AccountError, yaml.YAMLError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
 
 
@@ -125,7 +146,7 @@ def _open_ledger(paths: Paths, write: bool = False) -> sqlite3.Connection:
         if write or needs_upgrade(paths.db):
             _reserve_ledger(paths)
         return get_connection(init_db(paths=paths))
-    except (SchemaError, yaml.YAMLError) as exc:
+    except (SchemaError, AccountError, yaml.YAMLError) as exc:
         raise click.ClickException(str(exc)) from exc
 
 
@@ -255,14 +276,14 @@ def accounts() -> None:
 def accounts_import(paths: Paths, path: Path | None) -> None:
     """Import account mappings from a YAML file into the SQLite accounts table.
 
-    Reads a YAML file with a top-level `accounts:` list. Each entry should
-    have institution and account fields, and optionally last4, opened_date,
-    closed_date, statement_type and display_name. An account with several
-    numbers has one entry for each. Accounts that exist only gain numbers.
+    Reads a YAML file with a top-level `accounts:` list. Each entry has an
+    account, such as chase/checking, and optionally owner, statement_type,
+    display_name, opened_date, closed_date, savings_of and numbers. A `people:`
+    list names the owners. Accounts that exist only gain numbers.
 
     PATH defaults to accounts.yaml in the rules folder.
     """
-    from ledgerlift.services.rule_files import RuleFileError, add_accounts, read_accounts
+    from ledgerlift.services.rule_files import RuleFileError, add_accounts
 
     if path is None:
         path = paths.rules / "accounts.yaml"
@@ -273,24 +294,21 @@ def accounts_import(paths: Paths, path: Path | None) -> None:
             )
 
     try:
-        entries = read_accounts(path)
+        total, imported = add_accounts(_open_ledger(paths, write=True), path)
     except RuleFileError as exc:
         raise click.ClickException(str(exc)) from exc
-    if not entries:
+    if not total:
         click.echo("No entries found in the YAML file.")
         return
-
-    imported = add_accounts(_open_ledger(paths, write=True), entries)
-    skipped = len(entries) - imported
-    click.echo(f"Imported {imported} account(s), skipped {skipped} (already present).")
+    click.echo(f"Imported {imported} account(s), skipped {total - imported} (already present).")
 
 
 @cli.command()
 @click.option("--institution", "-i", default=None, help="Filter by institution")
-@click.option("--account", "-a", default=None, help="Filter by account name")
+@_ACCOUNT_OPTION
 @click.option("--year", "-y", type=int, default=None, help="Filter by year")
 @click.pass_obj
-def scan(paths: Paths, institution: str | None, account: str | None, year: int | None) -> None:
+def scan(paths: Paths, institution: str | None, account: tuple[str, str] | None, year: int | None) -> None:
     """Discover and register source statement PDFs."""
     from ledgerlift.pipeline import scan as do_scan
 
@@ -326,12 +344,12 @@ def _stop_if_unfinished(count: int) -> None:
 
 @cli.command()
 @click.option("--institution", "-i", default=None, help="Filter by institution")
-@click.option("--account", "-a", default=None, help="Filter by account name")
+@_ACCOUNT_OPTION
 @click.option("--year", "-y", type=int, default=None, help="Filter by year")
 @click.option("--force", "-f", is_flag=True, help="Force reparse of already parsed files")
 @click.pass_obj
 def parse(
-    paths: Paths, institution: str | None, account: str | None, year: int | None, force: bool
+    paths: Paths, institution: str | None, account: tuple[str, str] | None, year: int | None, force: bool
 ) -> None:
     """Parse source statements into structured data."""
     from ledgerlift.pipeline import parse_all, scan as do_scan
@@ -420,7 +438,8 @@ def transfers(paths: Paths) -> None:
     """Show matched transfer pairs across accounts."""
     from ledgerlift.services.transfers import find_transfer_pairs
 
-    pairs = find_transfer_pairs(_open_ledger(paths))
+    conn = _open_ledger(paths)
+    pairs, known = find_transfer_pairs(conn), accounts_by_id(conn)
     if not pairs:
         click.echo("No transfer pairs found.")
         return
@@ -436,8 +455,8 @@ def transfers(paths: Paths) -> None:
         if len(pair_txns) != 2:
             continue
         t1, t2 = sorted(pair_txns, key=lambda t: t.transaction_date)
-        acct1 = f"{t1.institution}/{t1.account_name}"
-        acct2 = f"{t2.institution}/{t2.account_name}"
+        acct1 = known[t1.account_id].slug
+        acct2 = known[t2.account_id].slug
         click.echo(
             f"{pair_id:<14} {t1.transaction_date!s:<12} {t2.transaction_date!s:<12} "
             f"${abs(t1.amount):>11,.2f} {acct1:<25} {acct2:<25} "
@@ -466,8 +485,10 @@ def reconcile(paths: Paths) -> None:
 
     ok_count = 0
     fail_count = 0
-    for r in sorted(results, key=lambda x: (x.institution, x.account_name, x.statement_period)):
-        label = f"{r.institution}/{r.account_name}"
+    for account, r in sorted(
+        results, key=lambda item: (item[0].institution, item[0].short_name, item[1].statement_period)
+    ):
+        label = account.slug
         status = "OK" if r.is_reconciled else "FAIL"
         if r.is_reconciled:
             ok_count += 1
@@ -546,7 +567,7 @@ def coverage(paths: Paths) -> None:
     for cov in results:
         total_expected = len(cov.covered_months) + len(cov.missing_months)
         covered_count = len(cov.covered_months)
-        label = f"{cov.institution}/{cov.account_name}"
+        label = cov.account.slug
 
         status_tag = ""
         if cov.closed_date is not None:
@@ -576,11 +597,13 @@ def coverage(paths: Paths) -> None:
 
 @cli.command()
 @click.option("--institution", "-i", default=None)
-@click.option("--account", "-a", default=None)
+@_ACCOUNT_OPTION
 @click.option("--force", "-f", is_flag=True)
 @click.option("--no-fuzzy", is_flag=True)
 @click.pass_obj
-def enrich(paths: Paths, institution: str | None, account: str | None, force: bool, no_fuzzy: bool) -> None:
+def enrich(
+    paths: Paths, institution: str | None, account: tuple[str, str] | None, force: bool, no_fuzzy: bool
+) -> None:
     """Apply merchant and category rules to parsed transactions."""
     from ledgerlift.pipeline import enrich_all
 

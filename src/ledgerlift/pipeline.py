@@ -11,7 +11,15 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from ledgerlift.accounts import ensure_account, learn_numbers, statement_type_of
+from ledgerlift.accounts import (
+    Account,
+    account_of_folder,
+    accounts_by_id,
+    find_account,
+    learn_numbers,
+    list_people,
+    statement_type_of,
+)
 from ledgerlift.exporters import (
     deduplicate_transactions,
     export_csv,
@@ -21,7 +29,7 @@ from ledgerlift.exporters import (
 from ledgerlift.hashing import hash_file
 from ledgerlift.linking import NeedsAnswers, save_statement, saved_statement
 from ledgerlift.models import CanonicalTransaction, ParsedStatement, ParseStatus
-from ledgerlift.normalize import normalize_statement
+from ledgerlift.normalize import is_understood
 from ledgerlift.parsers import STATEMENT_TYPES, get_parser
 from ledgerlift.parsers.base import ParseError
 from ledgerlift.paths import Paths
@@ -43,8 +51,7 @@ def _txn_to_row(txn: CanonicalTransaction, file_hash: str, statement_id: str) ->
         "transaction_id": txn.transaction_id,
         "source_file_hash": file_hash,
         "statement_id": statement_id,
-        "institution": txn.institution,
-        "account_name": txn.account_name,
+        "account_id": txn.account_id,
         "account_type": txn.account_type,
         "statement_start_date": txn.statement_start_date.isoformat() if txn.statement_start_date else None,
         "statement_end_date": txn.statement_end_date.isoformat() if txn.statement_end_date else None,
@@ -90,8 +97,7 @@ def _row_to_txn(row: sqlite3.Row) -> CanonicalTransaction:
         transaction_id=row["transaction_id"],
         source_file_hash=row["source_file_hash"],
         source_file_path=row["source_file_hash"],
-        institution=row["institution"],
-        account_name=row["account_name"],
+        account_id=row["account_id"],
         account_type=row["account_type"],
         statement_start_date=_parse_date(row["statement_start_date"]),
         statement_end_date=_parse_date(row["statement_end_date"]),
@@ -126,20 +132,18 @@ def _row_to_txn(row: sqlite3.Row) -> CanonicalTransaction:
 def discover_source_files(
     paths: Paths,
     institution: str | None = None,
-    account: str | None = None,
+    account: tuple[str, str] | None = None,
     year: int | None = None,
 ) -> list[tuple[Path, str, str, int | None]]:
     """Discover source files (PDFs and CSVs) under the raw folder.
 
-    Returns list of (path, institution, account_name, year).
+    `account` is an institution and short name. Returns list of (path, institution, short name, year).
     """
     files: list[tuple[Path, str, str, int | None]] = []
 
     raw_dir = paths.raw
     if institution:
         raw_dir = raw_dir / institution
-        if account:
-            raw_dir = raw_dir / account
 
     if not raw_dir.exists():
         logger.warning("Raw directory does not exist: %s", raw_dir)
@@ -169,7 +173,7 @@ def discover_source_files(
 
         if institution and inst != institution:
             continue
-        if account and acct != account:
+        if account and (inst, acct) != account:
             continue
         if year and yr != year:
             continue
@@ -179,11 +183,28 @@ def discover_source_files(
     return files
 
 
+def _saved_account(conn: sqlite3.Connection, file_hash: str) -> Account | None:
+    file = _store.get_source_file(conn, file_hash)
+    return find_account(conn, file["account_id"]) if file and saved_statement(conn, file_hash) else None
+
+
+def account_of_file(conn: sqlite3.Connection, file_hash: str, institution: str, short_name: str) -> Account:
+    """The account of a file in raw/<institution>/<short name>.
+
+    A saved file stays in its account, whichever folder it is in.
+    """
+    saved = _saved_account(conn, file_hash)
+    if saved is not None:
+        return saved
+    with conn:
+        return account_of_folder(conn, institution, short_name)
+
+
 def scan(
     conn: sqlite3.Connection,
     paths: Paths,
     institution: str | None = None,
-    account: str | None = None,
+    account: tuple[str, str] | None = None,
     year: int | None = None,
 ) -> dict[str, int]:
     """Scan for source files and register them in the store.
@@ -200,7 +221,7 @@ def scan(
 
         existing = _store.get_source_file(conn, file_hash)
         if existing is None:
-            _store.upsert_source_file(conn, file_hash, relative_path, inst, acct)
+            _store.upsert_source_file(conn, file_hash, relative_path, account_of_file(conn, file_hash, inst, acct).id)
             counts["new"] += 1
         else:
             counts["existing"] += 1
@@ -227,15 +248,7 @@ class ReadStatement:
     """A file that was read completely."""
 
     parsed: ParsedStatement
-    transactions: list[CanonicalTransaction]  # one for each row of `parsed`
     warnings: list[str]
-
-    def for_account(self, account_name: str) -> ReadStatement:
-        """The same file, put into another account of the same kind."""
-        parsed = self.parsed.model_copy(
-            update={"metadata": self.parsed.metadata.model_copy(update={"account_name": account_name})}
-        )
-        return ReadStatement(parsed, normalize_statement(parsed), self.warnings)
 
 
 # What parsers say when they can't start, and what it means to the person who added the file.
@@ -255,69 +268,50 @@ def _plain_reason(error: ParseError) -> str:
     return next((plain for start, plain in _PLAIN_REASONS.items() if text.startswith(start)), text)
 
 
-def read_statement(
-    path: Path, file_hash: str, statement_type: str, institution: str, account_name: str
-) -> ReadStatement:
-    """Read a file for an account and check that nothing is missing. Raises ParseError."""
+def read_statement(path: Path, file_hash: str, statement_type: str) -> ReadStatement:
+    """Read a file and check that nothing is missing. Raises ParseError."""
     try:
         parsed = get_parser(statement_type).parse(path, file_hash)
     except ParseError as exc:
         raise ParseError(_plain_reason(exc)) from exc
     except Exception as exc:
         raise ParseError(f"Something went wrong while reading this file: {exc}") from exc
-    # Parsers know the kind of account. Which one it is was decided when the file was added.
-    parsed.metadata.institution = institution
-    parsed.metadata.account_name = account_name
     validation = check_parsed_statement(parsed)
     if validation.errors:
         raise ParseError("; ".join(validation.errors))
-    transactions = normalize_statement(parsed)
-    if len(transactions) != len(parsed.raw_transactions):
+    if not is_understood(parsed):
         raise ParseError("Some transactions in this file couldn't be understood.")
-    return ReadStatement(parsed, transactions, list(dict.fromkeys(parsed.warnings + validation.warnings)))
-
-
-def _account_of(conn: sqlite3.Connection, file_hash: str, institution: str, account: str) -> tuple[str, str]:
-    """A saved file stays in its account, whichever folder it is in."""
-    file = _store.get_source_file(conn, file_hash)
-    if file is not None and saved_statement(conn, file_hash) is not None:
-        return file["institution"], file["account_name"]
-    return institution, account
+    return ReadStatement(parsed, list(dict.fromkeys(parsed.warnings + validation.warnings)))
 
 
 def save_file(
     conn: sqlite3.Connection,
     paths: Paths,
     file_path: Path,
-    institution: str,
-    account: str,
+    account: Account,
     answers: Mapping[str, str] | None = None,
 ) -> ReadStatement:
-    """Read a file in the raw folder and save it.
+    """Read a file in the raw folder and save it as one of this account.
 
     Raises ParseError or NeedsAnswers if that isn't possible. The file then keeps what it had
     before, and its record says why.
     """
     file_hash = hash_file(file_path)
-    _store.upsert_source_file(
-        conn, file_hash, file_path.relative_to(paths.raw).as_posix(), institution, account
-    )
-    institution, account = _account_of(conn, file_hash, institution, account)
+    _store.upsert_source_file(conn, file_hash, file_path.relative_to(paths.raw).as_posix(), account.id)
     try:
-        statement_type = statement_type_of(conn, institution, account)
+        statement_type = statement_type_of(account)
         if statement_type is None:
-            raise ParseError(f"No parser available for {institution}/{account}")
-        read = read_statement(file_path, file_hash, statement_type, institution, account)
+            raise ParseError(f"No parser available for {account.slug}")
+        read = read_statement(file_path, file_hash, statement_type)
         with _store.transaction(conn):
-            ensure_account(conn, institution, account, statement_type)
             found = read.parsed.metadata.account_number_last4
             new = learn_numbers(
-                conn, institution, account, STATEMENT_TYPES[statement_type].numbers(file_path.name, found)
+                conn, account.id, STATEMENT_TYPES[statement_type].numbers(file_path.name, found)
             )
-            save_statement(conn, file_hash, read.parsed, read.transactions, _now_iso(), answers)
+            save_statement(conn, file_hash, read.parsed, account, _now_iso(), answers)
         if new:
             numbers = " and ".join(new)
-            logger.info("%s: its account number ends in %s, new for %s/%s", file_path.name, numbers, institution, account)
+            logger.info("%s: its account number ends in %s, new for %s", file_path.name, numbers, account.slug)
         return read
     except Exception as exc:
         known = isinstance(exc, (ParseError, NeedsAnswers))
@@ -326,8 +320,7 @@ def save_file(
         message = str(exc) if known else f"Storage error: {exc}"
         with conn:
             conn.execute(
-                "UPDATE source_files SET institution = ?, account_name = ? WHERE file_hash = ?",
-                (institution, account, file_hash),
+                "UPDATE source_files SET account_id = ? WHERE file_hash = ?", (account.id, file_hash)
             )
         _store.mark_source_file_failed(conn, file_hash, message, _now_iso())
         if known:
@@ -340,21 +333,22 @@ def parse_file(
     paths: Paths,
     file_path: Path,
     institution: str,
-    account: str,
+    short_name: str,
     force: bool = False,
     warning_messages: list[str] | None = None,
 ) -> bool:
     """Parse a single source file. Returns True if parsing succeeded.
 
-    `institution` and `account` say where a new file belongs.
+    `institution` and `short_name` say where a new file belongs.
     """
     file_hash = hash_file(file_path)
-    statement_type = statement_type_of(conn, *_account_of(conn, file_hash, institution, account))
+    account = account_of_file(conn, file_hash, institution, short_name)
+    statement_type = statement_type_of(account)
     if statement_type and not _needs_parsing(conn, file_hash, get_parser(statement_type), force):
         logger.info("Skipping already parsed file: %s", file_path.name)
         return True
     try:
-        read = save_file(conn, paths, file_path, institution, account)
+        read = save_file(conn, paths, file_path, account)
     except (ParseError, NeedsAnswers) as exc:
         logger.error("Not saved: %s: %s", file_path.name, exc)
         return False
@@ -362,7 +356,7 @@ def parse_file(
         logger.warning("Validation: %s — %s", file_path.name, warning)
     if warning_messages is not None:
         warning_messages.extend(read.warnings)
-    logger.info("Successfully parsed %s: %d transactions", file_path.name, len(read.transactions))
+    logger.info("Successfully parsed %s: %d transactions", file_path.name, len(read.parsed.raw_transactions))
     return True
 
 
@@ -370,7 +364,7 @@ def parse_all(
     conn: sqlite3.Connection,
     paths: Paths,
     institution: str | None = None,
-    account: str | None = None,
+    account: tuple[str, str] | None = None,
     year: int | None = None,
     force: bool = False,
 ) -> dict[str, int]:
@@ -379,13 +373,14 @@ def parse_all(
     files = []
     for path, inst, acct, _ in discover_source_files(paths, year=year):
         file_hash = hash_file(path)
-        inst, acct = _account_of(conn, file_hash, inst, acct)
-        if institution in (None, inst) and account in (None, acct):
+        if saved := _saved_account(conn, file_hash):
+            inst, acct = saved.institution, saved.short_name
+        if institution in (None, inst) and account in (None, (inst, acct)):
             files.append((path, file_hash, inst, acct))
     counts = {"parsed": 0, "skipped": 0, "failed": 0, "warnings": 0, "total": len(files)}
 
     for file_path, file_hash, inst, acct in files:
-        statement_type = statement_type_of(conn, inst, acct)
+        statement_type = statement_type_of(account_of_file(conn, file_hash, inst, acct))
         if statement_type and not _needs_parsing(conn, file_hash, get_parser(statement_type), force):
             counts["skipped"] += 1
             continue
@@ -409,7 +404,7 @@ def enrich_all(
     conn: sqlite3.Connection,
     paths: Paths,
     institution: str | None = None,
-    account: str | None = None,
+    account: tuple[str, str] | None = None,
     force: bool = False,
     enable_fuzzy: bool = True,
     before_file: Callable[[], None] = lambda: None,
@@ -435,7 +430,7 @@ def enrich_all(
     for sf in _store.list_enrichable_files(conn):
         if institution and sf["institution"] != institution:
             continue
-        if account and sf["account_name"] != account:
+        if account and (sf["institution"], sf["short_name"]) != account:
             continue
 
         if not every_file and sf["enrich_status"] == "enriched":
@@ -543,12 +538,14 @@ def export_content(conn: sqlite3.Connection, kind: str, net: bool = False) -> by
     """The transactions as one "csv" or "json" file, with the same content as `export` writes."""
     from ledgerlift.enrich.transfers import filter_net_transactions
 
-    txns = sort_transactions(deduplicate_transactions([_row_to_txn(row) for row in _store.list_transactions(conn)]))
+    known, people = accounts_by_id(conn), list_people(conn)
+    txns = deduplicate_transactions([_row_to_txn(row) for row in _store.list_transactions(conn)])
+    txns = sort_transactions(txns, known)
     if net:
         txns = filter_net_transactions(txns)
     write = export_json if kind == "json" else export_csv
     with tempfile.TemporaryDirectory(prefix="ledgerlift-") as folder:
-        return write(txns, Path(folder) / f"transactions.{kind}").read_bytes()
+        return write(txns, Path(folder) / f"transactions.{kind}", known, people).read_bytes()
 
 
 def export(
@@ -562,6 +559,7 @@ def export(
     """
     from ledgerlift.enrich.transfers import filter_net_transactions
 
+    known, people = accounts_by_id(conn), list_people(conn)
     all_rows = _store.list_transactions(conn)
     all_txns = [_row_to_txn(row) for row in all_rows]
 
@@ -569,10 +567,10 @@ def export(
     all_txns = deduplicate_transactions(all_txns)
     deduped_count = before_count - len(all_txns)
 
-    all_txns = sort_transactions(all_txns)
+    all_txns = sort_transactions(all_txns, known)
 
-    csv_path = export_csv(all_txns, paths.exports / "canonical_transactions.csv")
-    json_path = export_json(all_txns, paths.exports / "canonical_transactions.json")
+    csv_path = export_csv(all_txns, paths.exports / "canonical_transactions.csv", known, people)
+    json_path = export_json(all_txns, paths.exports / "canonical_transactions.json", known, people)
 
     result = {
         "exported": len(all_txns),
@@ -581,8 +579,8 @@ def export(
 
     if net:
         net_txns = filter_net_transactions(all_txns)
-        export_csv(net_txns, paths.exports / "canonical_transactions_net.csv")
-        export_json(net_txns, paths.exports / "canonical_transactions_net.json")
+        export_csv(net_txns, paths.exports / "canonical_transactions_net.csv", known, people)
+        export_json(net_txns, paths.exports / "canonical_transactions_net.json", known, people)
         result["net_exported"] = len(net_txns)
         result["transfers_eliminated"] = len(all_txns) - len(net_txns)
         logger.info(

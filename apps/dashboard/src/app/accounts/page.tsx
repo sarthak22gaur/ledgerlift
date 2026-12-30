@@ -13,22 +13,22 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { useAccountLabels, useApi } from "@/lib/api";
+import { useApi } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
 import { formatInstitution, formatAccountType } from "@/lib/display-names";
 import type { AccountSummary } from "@/server/data/types";
 
 export default function AccountsPage() {
   const searchParams = useSearchParams();
-  const accountLabel = useAccountLabels();
-  const editable = useApi<AccountsData>("/api/rules/accounts");
+  // Read here and not only below: a page isn't rendered again for a field it never read.
+  const { data: editable, error } = useApi<AccountsData>("/api/rules/accounts");
 
   return (
     <DataPage<AccountSummary[]> title="Statements" path={`/api/accounts?${searchParams}`} worksWithoutTransactions>
       {(accounts) => (
         <div className="mx-auto max-w-5xl space-y-8">
-          {editable.error && <p role="alert" className="text-sm text-destructive">{editable.error.message}</p>}
-          {editable.data && <AccountsEditor {...editable.data} />}
+          {error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
+          {editable && <AccountsEditor {...editable} />}
           {accounts.length > 0 && (
             <section aria-labelledby="flows-heading" className="overflow-x-auto">
               <h2 id="flows-heading" className="mb-1 text-base font-semibold">Money in and out</h2>
@@ -52,12 +52,12 @@ export default function AccountsPage() {
                   {accounts.map((acct) => {
                     const net = acct.total_income - acct.total_expenses;
                     return (
-                      <TableRow key={acct.id}>
+                      <TableRow key={`${acct.account.id} ${acct.account_type}`}>
                         <TableCell className="font-medium">
-                          {formatInstitution(acct.institution)}
+                          {formatInstitution(acct.account.institution)}
                         </TableCell>
                         <TableCell className="whitespace-normal break-words">
-                          {accountLabel(`${acct.institution}/${acct.account_name}`)}
+                          {acct.account.name}
                         </TableCell>
                         <TableCell>
                           <Badge variant="secondary">

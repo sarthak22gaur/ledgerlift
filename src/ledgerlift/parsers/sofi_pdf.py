@@ -158,8 +158,6 @@ class SoFiPDFParser(BaseParser):
                     ending_balance = val
 
         return StatementMetadata(
-            institution="sofi",
-            account_name="bank",
             account_type="bank",
             statement_start_date=start_date,
             statement_end_date=end_date,

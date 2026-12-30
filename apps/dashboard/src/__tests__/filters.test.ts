@@ -27,8 +27,10 @@ describe("parseFilters", () => {
     const params = new URLSearchParams({
       institutions: "chase,capitalone",
       categories: "Groceries,Dining",
+      accounts: "3,12",
     });
     const result = parseFilters(params);
+    expect(result.accounts).toEqual([3, 12]);
     expect(result.institutions).toEqual(["chase", "capitalone"]);
     expect(result.categories).toEqual(["Groceries", "Dining"]);
   });

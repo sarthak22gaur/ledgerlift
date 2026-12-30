@@ -52,7 +52,7 @@ JANUARY, FEBRUARY = files.month(2025, 1), files.month(2025, 2)
 # Developer tools that a new computer doesn't have.
 _ABSENT = re.compile(r"(python|pip|pydoc|idle|node|npm|npx|corepack|uv|uvx|conda|ledgerlift)[\d.]*(-config)?(\.exe)?")
 
-Entry = tuple[str, str, str, float]  # institution, account, day, amount. Money out is negative.
+Entry = tuple[str, str, float]  # account (such as chase/credit), day, amount. Money out is negative.
 
 
 def expect(condition: object, message: object) -> None:
@@ -241,7 +241,7 @@ class App:
 
     def entries(self) -> Counter[Entry]:
         return Counter(
-            (row["institution"], row["account_name"], row["transaction_date"], round(float(row["amount"]), 2))
+            (row["account"], row["transaction_date"], round(float(row["amount"]), 2))
             for row in self.get("/api/export?format=json")
         )
 
@@ -250,23 +250,24 @@ class App:
         found = self.entries()
         expect(found == expected, f"missing: {expected - found}\nunexpected: {found - expected}")
         metrics = self.get("/api/overview")["metrics"]
-        spent = -sum(entry[3] * count for entry, count in expected.items() if entry[3] < 0)
-        earned = sum(entry[3] * count for entry, count in expected.items() if entry[3] > 0)
+        spent = -sum(entry[2] * count for entry, count in expected.items() if entry[2] < 0)
+        earned = sum(entry[2] * count for entry, count in expected.items() if entry[2] > 0)
         expect(abs(metrics["totalExpenses"] - spent) < 0.005, f"spent {spent}, but shown: {metrics}")
         expect(abs(metrics["totalIncome"] - earned) < 0.005, f"earned {earned}, but shown: {metrics}")
 
     def content(self) -> dict[str, Any]:
         """Everything a user would miss, from the files of the closed app."""
         tables = {
-            "source_files": "file_hash, relative_path, institution, account_name, parse_status",
-            "statements": "id, source_file_hash, institution, account_name, account_numbers",
+            "source_files": "file_hash, relative_path, account_id, parse_status",
+            "statements": "id, source_file_hash, account_numbers",
             "raw_transactions": "statement_id, line_number, description, amount, transaction_id",
-            "transactions": "transaction_id, source_file_hash, statement_id, institution, account_name, "
+            "transactions": "transaction_id, source_file_hash, statement_id, account_id, "
             "transaction_date, amount, merchant_normalized, category_normalized",
             "merchant_rules": "id, priority, match_pattern, canonical_merchant, category, source",
             "category_rules": "id, priority, assign_category, source",
             "merchant_overrides": "*",
             "category_overrides": "*",
+            "people": "*",
             "accounts": "*",
             "account_numbers": "*",
         }
@@ -291,8 +292,8 @@ def _day(month: int, day: int) -> date:
     return date(2025, month, day)
 
 
-def _entries(institution: str, account: str, rows: list[files.Row], sign: int = 1) -> Counter[Entry]:
-    return Counter((institution, account, row[0].isoformat(), round(sign * row[2], 2)) for row in rows)
+def _entries(account: str, rows: list[files.Row], sign: int = 1) -> Counter[Entry]:
+    return Counter((account, row[0].isoformat(), round(sign * row[2], 2)) for row in rows)
 
 
 def every_format(folder: Path) -> tuple[list[Path], Counter[Entry]]:
@@ -315,10 +316,10 @@ def every_format(folder: Path) -> tuple[list[Path], Counter[Entry]]:
         files.green_dot(folder, JANUARY, sweep),
     ]
     entries = (
-        _entries("chase", "checking", pay) + _entries("chase", "credit", card, -1)
-        + _entries("capitalone", "credit", venture, -1) + _entries("deserve", "credit", student, -1)
-        + _entries("sofi", "bank", checking) + _entries("sofi", "savings", savings)
-        + _entries("wealthfront", "cash", cash) + _entries("wealthfront", "cash_greendot", sweep)
+        _entries("chase/checking", pay) + _entries("chase/credit", card, -1)
+        + _entries("capitalone/credit", venture, -1) + _entries("deserve/credit", student, -1)
+        + _entries("sofi/bank", checking) + _entries("sofi/savings", savings)
+        + _entries("wealthfront/cash", cash) + _entries("wealthfront/cash_greendot", sweep)
     )
     return paths, entries
 
@@ -331,7 +332,7 @@ def amex_exports(folder: Path) -> tuple[Path, Path, Counter[Entry], Counter[Entr
     # The third coffee of that day is new.
     later = [*shared, coffees[0], (_day(2, 14), "EXAMPLE BISTRO", 73.6, "B1")]
     paths = files.amex(folder, "amex-january.csv", earlier), files.amex(folder, "amex-february.csv", later)
-    return *paths, _entries("amex", "credit", [earlier[0], *later], -1), _entries("amex", "credit", later, -1)
+    return *paths, _entries("amex/credit", [earlier[0], *later], -1), _entries("amex/credit", later, -1)
 
 
 # --- The steps ------------------------------------------------------------------
@@ -393,8 +394,7 @@ def check_imports(app: App, folder: Path) -> Counter[Entry]:
     items = app.import_all()
     expect({name: items[name]["counts"] for name in names} == promised, (promised, items))
     expect(app.entries().total() - before == sum(counts["new"] for counts in promised.values()), promised)
-    [card] = [a for a in app.get("/api/rules/accounts")["accounts"] if a.get("display_name") == "Second card"]
-    others = expected + _entries("chase", card["account"], [(_day(1, 5), "", 20.0)], -1)
+    others = expected + _entries("chase/credit-5678", [(_day(1, 5), "", 20.0)], -1)
     expected = others + amex
     app.check_ledger(expected)
     step("in a mixed batch the good files import as previewed, and the corrupt, unbalanced and repeated ones add nothing")
@@ -462,7 +462,7 @@ def check_crash(app: App, folder: Path, expected: Counter[Entry]) -> Counter[Ent
         period = files.month(2010 + number // 12, number % 12 + 1)
         rows = [(period[0].replace(day=2 + n), f"EXAMPLE SHOP {n}", 1.0 + n) for n in range(5)]
         paths.append(files.chase_card(folder, "1234", period, rows))
-        expected = expected + _entries("chase", "credit", rows, -1)
+        expected = expected + _entries("chase/credit", rows, -1)
     statements = len(app.get("/api/statements"))
     items = app.add(*paths)
     expect(all(items[path.name]["state"] == "ready" for path in paths), "not all files are ready")

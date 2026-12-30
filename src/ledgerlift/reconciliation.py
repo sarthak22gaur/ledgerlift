@@ -19,8 +19,6 @@ _CREDIT_CARD_TYPES = frozenset({"credit", "credit_card"})
 class ReconciliationResult:
     """Result of reconciling a single statement's balance."""
 
-    institution: str
-    account_name: str
     source_file: str
     statement_period: str
     beginning_balance: Decimal
@@ -98,8 +96,6 @@ def reconcile_statement(parsed: ParsedStatement) -> ReconciliationResult | None:
         period = "unknown"
 
     return ReconciliationResult(
-        institution=meta.institution,
-        account_name=meta.account_name,
         source_file=parsed.source_file_path,
         statement_period=period,
         beginning_balance=beginning,

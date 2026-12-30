@@ -21,7 +21,7 @@ class StatementType:
     """One kind of statement: who issues it, how to recognize it and what reads it."""
 
     institution: str
-    account_name: str  # the name of the first account with this type
+    short_name: str  # of the first account with this type
     label: str
     parser: type[BaseParser]
     file_name: str | None = None  # pattern for the name the bank gives its files, with last4 if it's there
@@ -31,7 +31,7 @@ class StatementType:
 
     @property
     def id(self) -> str:
-        return f"{self.institution}_{self.account_name}"
+        return f"{self.institution}_{self.short_name}"
 
     def match_name(self, name: str) -> re.Match[str] | None:
         return re.match(self.file_name, name, re.IGNORECASE) if self.file_name else None
@@ -95,9 +95,9 @@ NO_BALANCE_CHECK = {
 }
 
 
-def default_statement_type(institution: str, account_name: str) -> str | None:
-    """The type of an account whose name is the usual one, such as chase/credit."""
-    key = f"{institution}_{account_name}".lower()
+def default_statement_type(institution: str, short_name: str) -> str | None:
+    """The type of an account whose short name is the usual one, such as chase/credit."""
+    key = f"{institution}_{short_name}".lower()
     return key if key in STATEMENT_TYPES else None
 
 

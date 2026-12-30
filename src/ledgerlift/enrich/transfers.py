@@ -123,7 +123,7 @@ def _score_candidate_pair(
     amount_tolerance: Decimal,
 ) -> tuple[float, int] | None:
     """Return match score/date_diff for a valid pair, or None if hard filters fail."""
-    if (txn_a.institution, txn_a.account_name) == (txn_b.institution, txn_b.account_name):
+    if txn_a.account_id == txn_b.account_id:
         return None
     if txn_a.direction == txn_b.direction:
         return None

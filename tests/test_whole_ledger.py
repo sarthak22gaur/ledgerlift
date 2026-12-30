@@ -289,7 +289,7 @@ def test_killing_the_app_during_a_restore_leaves_a_whole_ledger(paths, tmp_path:
     backup.create_backup(paths, archive)
     restored = contents(paths.db), tree(paths.raw)
     with closing(get_connection(paths.db)) as conn, conn:
-        conn.execute("DELETE FROM source_files WHERE institution = 'amex'")
+        conn.execute("DELETE FROM source_files WHERE account_id IN (SELECT id FROM accounts WHERE institution = 'amex')")
     (paths.raw / "chase" / "a.pdf").write_bytes(b"new")
     live = contents(paths.db), tree(paths.raw)
 

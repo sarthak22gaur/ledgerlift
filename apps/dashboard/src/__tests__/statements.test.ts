@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { formatAccount } from "@/lib/display-names";
 import { balanceText, countsText, progressText, transactionsUrl, type ImportItem } from "@/lib/statements";
 
 const item = (details: Partial<ImportItem>): ImportItem => ({ id: "1", name: "a.csv", state: "ready", changed: false, alone: false, ...details });
@@ -31,13 +30,8 @@ describe("progress", () => {
 });
 
 describe("accounts", () => {
-  it("are described with their bank, also in links that don't name one", () => {
-    expect(formatAccount("chase/credit")).toBe("Chase Credit Card");
-    expect(formatAccount("credit")).toBe("Credit Card");
-  });
-
   it("link to a file's transactions", () => {
-    const url = new URL(transactionsUrl({ institution: "chase", account: "credit-1234", name: null }, { start: "2026-01-01", end: "2026-01-31" }), "http://x");
-    expect(Object.fromEntries(url.searchParams)).toEqual({ accounts: "chase/credit-1234", startDate: "2026-01-01", endDate: "2026-01-31" });
+    const url = new URL(transactionsUrl({ id: 12, name: "My card", institution: "chase", ownerId: 1 }, { start: "2026-01-01", end: "2026-01-31" }), "http://x");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ accounts: "12", startDate: "2026-01-01", endDate: "2026-01-31" });
   });
 });

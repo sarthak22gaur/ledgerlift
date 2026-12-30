@@ -26,9 +26,11 @@ LedgerLift turns personal PDF and CSV statements into a canonical ledger. The Py
 - The app's sample data (`demo.py`) is a ledger in a home folder of its own, `demo/` next to `settings.json`. It is made new each time, and a restart always opens the user's ledger.
 - A restore or bring-over is prepared in `ledger.incoming` and swapped in by `backup.activate`. It is refused when an environment variable or a checkout decides where the ledger is.
 - Files added in the app wait in `Paths.inbox` until they are imported. Removed statements move to `Paths.removed` and are never deleted. `removed_files` keeps their hashes, so that a copy in the drop folder doesn't return by itself.
-- `account_numbers` keeps each number's own opening and closing dates, and `accounts.yaml` has one entry per number.
+- `accounts.id` is the only key for an account in the database, the API, URLs and the dashboard. Files and transactions have it as `account_id`. A category rule names an account with `when_account_id`. The API describes an account as `{id, name, institution, ownerId}`.
+- IDs mean nothing outside a ledger, so YAML files, CLI options and exports write an account as `chase/checking`: its bank and `short_name`. `accounts.yaml` lists `people` and one entry per account with its `numbers`.
+- Every account has an owner: one of `people`, or nobody for a shared one. `savings_of` links a SoFi savings account to the account whose statements include it.
 - The vault holds the DB and rule YAMLs. SQLite owns live rules and accounts. Rule reads honor user rows over base rows. Check import and export behavior in `store.py` before changing this contract.
-- For schema changes, update `schema.sql`, add a migration step, and keep `CURRENT_SCHEMA_VERSION`, the services, and the dashboard's `types.ts` aligned.
+- For schema changes, update `schema.sql`, add a step to `STEPS` in `migrations.py`, and keep `CURRENT_SCHEMA_VERSION`, the services, and the dashboard's `types.ts` aligned. The app refuses ledgers and backups with a schema before 5 and changes nothing. `scripts/convert_ledger.py` converts a ledger with schema 4 once.
 
 ## Commands
 

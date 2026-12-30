@@ -1,7 +1,8 @@
-"""The accounts in a ledger, their numbers and names.
+"""The accounts in a ledger, whose they are, their numbers and names.
 
-An account is identified by its institution and account name. The account name never
-changes, because transactions, rules and links refer to it. People see the display name.
+An account is known by its ID. It also has a short name, unique within its bank, for folders,
+rule files and commands. That never changes, because transaction IDs are made from it. People
+see the display name.
 """
 
 from __future__ import annotations
@@ -9,31 +10,70 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from ledgerlift.normalize import savings_short_name
 from ledgerlift.parsers import STATEMENT_TYPES, default_statement_type
+
+
+class AccountError(ValueError):
+    """Something names an account or a person that can't be used. The message is for the user."""
+
+
+# What to call an account without a name of its own.
+_BANKS = {
+    "chase": "Chase",
+    "amex": "American Express",
+    "capitalone": "Capital One",
+    "sofi": "SoFi",
+    "wealthfront": "Wealthfront",
+    "deserve": "Deserve",
+}
+_KINDS = {
+    "checking": "Checking",
+    "credit": "Credit Card",
+    "bank": "Bank Account",
+    "cash": "Cash Account",
+    "cash_greendot": "Cash (Green Dot)",
+    "savings": "Savings",
+}
 
 
 @dataclass(frozen=True)
 class Account:
+    id: int
+    owner_id: int | None  # None: shared by the household
     institution: str
-    name: str
+    short_name: str
     statement_type: str | None = None
     display_name: str | None = None
     opened_date: str | None = None
     closed_date: str | None = None
+    savings_of: int | None = None  # the account whose statements include this one
     numbers: tuple[str, ...] = ()  # the last four characters of each
 
     @property
-    def key(self) -> tuple[str, str]:
-        return self.institution, self.name
+    def slug(self) -> str:
+        """Its name in folders, rule files and commands, such as chase/checking."""
+        return f"{self.institution}/{self.short_name}"
 
     @property
-    def id(self) -> str:
-        return f"{self.institution}/{self.name}"
+    def label(self) -> str:
+        """What people see."""
+        if self.display_name:
+            return self.display_name
+        bank, kind = (
+            names.get(name, name[:1].upper() + name[1:])
+            for names, name in ((_BANKS, self.institution), (_KINDS, self.short_name))
+        )
+        return f"{bank} {kind}"
+
+    def describe(self) -> dict[str, Any]:
+        """The one form in which the API names an account."""
+        return {"id": self.id, "name": self.label, "institution": self.institution, "ownerId": self.owner_id}
 
 
 def list_accounts(conn: sqlite3.Connection) -> list[Account]:
@@ -43,103 +83,166 @@ def list_accounts(conn: sqlite3.Connection) -> list[Account]:
     ):
         numbers[account_id].append(last4)
     return [
-        Account(*row, numbers=tuple(numbers[account_id]))
-        for account_id, *row in conn.execute(
-            "SELECT id, institution, account_name, statement_type, display_name, opened_date, closed_date "
-            "FROM accounts ORDER BY institution, account_name"
+        Account(*row, numbers=tuple(numbers[row[0]]))
+        for row in conn.execute(
+            "SELECT id, owner_id, institution, short_name, statement_type, display_name, opened_date, "
+            "closed_date, savings_of FROM accounts ORDER BY institution, short_name"
         )
     ]
 
 
-def find_account(conn: sqlite3.Connection, institution: str, name: str) -> Account | None:
-    return next((a for a in list_accounts(conn) if a.key == (institution, name)), None)
+def accounts_by_id(conn: sqlite3.Connection) -> dict[int, Account]:
+    return {account.id: account for account in list_accounts(conn)}
 
 
-def statement_type_of(conn: sqlite3.Connection, institution: str, name: str) -> str | None:
-    account = find_account(conn, institution, name)
-    if account is not None and account.statement_type in STATEMENT_TYPES:
+def find_account(conn: sqlite3.Connection, account_id: int) -> Account | None:
+    return accounts_by_id(conn).get(account_id)
+
+
+def find_by_name(conn: sqlite3.Connection, institution: str, short_name: str) -> Account | None:
+    return next(
+        (a for a in list_accounts(conn) if (a.institution, a.short_name) == (institution, short_name)), None
+    )
+
+
+def split_slug(text: str) -> tuple[str, str]:
+    """Take a name such as chase/checking apart."""
+    institution, slash, short_name = text.partition("/")
+    if not (institution and slash and short_name) or "/" in short_name:
+        raise AccountError(f"“{text}” isn't an account. Write the bank and the account, such as chase/checking.")
+    return institution, short_name
+
+
+def find_by_slug(conn: sqlite3.Connection, slug: str) -> Account:
+    account = find_by_name(conn, *split_slug(slug))
+    if account is None:
+        raise AccountError(f"There is no account {slug} in this ledger.")
+    return account
+
+
+def statement_type_of(account: Account) -> str | None:
+    if account.statement_type in STATEMENT_TYPES:
         return account.statement_type
-    return default_statement_type(institution, name)
+    return default_statement_type(account.institution, account.short_name)
+
+
+def list_people(conn: sqlite3.Connection) -> dict[int, str]:
+    """The names of the people by ID, in the order in which they were added."""
+    return dict(conn.execute("SELECT id, name FROM people ORDER BY id").fetchall())
+
+
+def first_person(conn: sqlite3.Connection) -> int:
+    """There is always at least one."""
+    return conn.execute("SELECT MIN(id) FROM people").fetchone()[0]
 
 
 # The functions below leave the commit to their caller.
 
 
-def ensure_account(
+def _add_account(
     conn: sqlite3.Connection,
+    owner_id: int | None,
     institution: str,
-    name: str,
+    short_name: str,
     statement_type: str | None = None,
     display_name: str | None = None,
-    numbers: Iterable[str] = (),
-) -> None:
-    """Add an account, or fill in what an existing one lacks."""
-    conn.execute(
-        "INSERT INTO accounts (institution, account_name, statement_type, display_name) VALUES (?, ?, ?, ?) "
-        "ON CONFLICT(institution, account_name) DO UPDATE SET "
-        "statement_type = COALESCE(statement_type, excluded.statement_type), "
-        "display_name = COALESCE(display_name, excluded.display_name)",
-        (institution, name, statement_type or default_statement_type(institution, name), display_name),
+    savings_of: int | None = None,
+) -> Account:
+    account_id = conn.execute(
+        "INSERT INTO accounts (owner_id, institution, short_name, statement_type, display_name, savings_of) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            owner_id, institution, short_name,
+            statement_type or default_statement_type(institution, short_name), display_name, savings_of,
+        ),
+    ).lastrowid
+    return find_account(conn, account_id)
+
+
+def account_of_folder(conn: sqlite3.Connection, institution: str, short_name: str) -> Account:
+    """The account whose statements are in raw/<institution>/<short name>. Without one, it is added."""
+    return find_by_name(conn, institution, short_name) or _add_account(
+        conn, first_person(conn), institution, short_name
     )
-    _add_numbers(conn, institution, name, numbers)
 
 
-def _add_numbers(conn: sqlite3.Connection, institution: str, name: str, numbers: Iterable[str]) -> None:
+def savings_part(conn: sqlite3.Connection, account: Account) -> Account:
+    """The savings account that the statements of a bank account include. It is added when first needed."""
+    found = next((a for a in list_accounts(conn) if a.savings_of == account.id), None)
+    if found is not None:
+        return found
+    short_name = savings_short_name(account.short_name)
+    if unlinked := find_by_name(conn, account.institution, short_name):  # from a folder or an accounts.yaml
+        conn.execute(
+            "UPDATE accounts SET savings_of = ?, owner_id = ? WHERE id = ?",
+            (account.id, account.owner_id, unlinked.id),
+        )
+        return find_account(conn, unlinked.id)
+    return _add_account(
+        conn, account.owner_id, account.institution, short_name,
+        display_name=f"{account.display_name} (savings)" if account.display_name else None,
+        savings_of=account.id,
+    )
+
+
+def _add_numbers(conn: sqlite3.Connection, account_id: int, numbers: Iterable[str]) -> None:
     conn.executemany(
-        "INSERT OR IGNORE INTO account_numbers (account_id, last4) "
-        "SELECT id, ? FROM accounts WHERE institution = ? AND account_name = ?",
-        [(number, institution, name) for number in numbers],
+        "INSERT OR IGNORE INTO account_numbers (account_id, last4) VALUES (?, ?)",
+        [(account_id, number) for number in numbers],
     )
 
 
-def learn_numbers(conn: sqlite3.Connection, institution: str, name: str, numbers: Iterable[str]) -> list[str]:
+def learn_numbers(conn: sqlite3.Connection, account_id: int, numbers: Iterable[str]) -> list[str]:
     """Note the numbers a file has, except those that belong to another account of its kind.
 
     Returns the ones that are new.
     """
-    account = find_account(conn, institution, name)
+    known = accounts_by_id(conn)
+    account = known.pop(account_id)
     others = {
-        number for other in list_accounts(conn)
-        if other.statement_type == account.statement_type and other.key != account.key
+        number for other in known.values() if other.statement_type == account.statement_type
         for number in other.numbers
     }
     new = [number for number in numbers if number not in others and number not in account.numbers]
-    _add_numbers(conn, institution, name, new)
+    _add_numbers(conn, account_id, new)
     return new
 
 
-def move_numbers(conn: sqlite3.Connection, old: tuple[str, str], new: tuple[str, str], numbers: Iterable[str]) -> None:
+def move_numbers(conn: sqlite3.Connection, old_id: int, new_id: int, numbers: Iterable[str]) -> None:
     """Let the next files with these numbers go to another account."""
     numbers = list(numbers)
-    account_id = "(SELECT id FROM accounts WHERE institution = ? AND account_name = ?)"
     for number in numbers:
         conn.execute(
-            f"UPDATE OR IGNORE account_numbers SET account_id = {account_id} WHERE last4 = ? AND account_id = {account_id}",
-            (*new, number, *old),
+            "UPDATE OR IGNORE account_numbers SET account_id = ? WHERE last4 = ? AND account_id = ?",
+            (new_id, number, old_id),
         )
-        conn.execute(f"DELETE FROM account_numbers WHERE last4 = ? AND account_id = {account_id}", (number, *old))
-    _add_numbers(conn, *new, numbers)
+        conn.execute("DELETE FROM account_numbers WHERE last4 = ? AND account_id = ?", (number, old_id))
+    _add_numbers(conn, new_id, numbers)
 
 
-def save_account(conn: sqlite3.Connection, account: Account) -> None:
-    """Add an account or replace what is known about it. Its numbers keep dates of their own."""
-    ensure_account(conn, *account.key)
+def save_details(
+    conn: sqlite3.Connection,
+    account_id: int,
+    display_name: str | None,
+    opened_date: str | None,
+    closed_date: str | None,
+    numbers: tuple[str, ...],
+) -> None:
+    """Replace what the user can say about an account. Its numbers keep dates of their own."""
     conn.execute(
-        "UPDATE accounts SET statement_type = COALESCE(?, statement_type), display_name = ?, "
-        "opened_date = ?, closed_date = ? WHERE institution = ? AND account_name = ?",
-        (account.statement_type, account.display_name, account.opened_date, account.closed_date, *account.key),
+        "UPDATE accounts SET display_name = ?, opened_date = ?, closed_date = ? WHERE id = ?",
+        (display_name, opened_date, closed_date, account_id),
     )
-    this_account = "account_id = (SELECT id FROM accounts WHERE institution = ? AND account_name = ?)"
     conn.execute(
-        f"DELETE FROM account_numbers WHERE {this_account} "
+        "DELETE FROM account_numbers WHERE account_id = ? "
         "AND (last4 IS NULL OR last4 NOT IN (SELECT value FROM json_each(?)))",
-        (*account.key, json.dumps(account.numbers)),
+        (account_id, json.dumps(numbers)),
     )
-    _add_numbers(conn, *account.key, account.numbers)
-    if len(account.numbers) == 1:  # then its dates are the account's
+    _add_numbers(conn, account_id, numbers)
+    if len(numbers) == 1:  # then its dates are the account's
         conn.execute(
-            f"UPDATE account_numbers SET opened_date = ?, closed_date = ? WHERE {this_account}",
-            (account.opened_date, account.closed_date, *account.key),
+            "UPDATE account_numbers SET opened_date = ?, closed_date = ? WHERE account_id = ?",
+            (opened_date, closed_date, account_id),
         )
 
 
@@ -148,135 +251,194 @@ def suggest_display_name(statement_type: str, numbers: Iterable[str] = ()) -> st
     return " ".join([label, *(f"••{number}" for number in numbers)])
 
 
-def new_account_name(conn: sqlite3.Connection, statement_type: str, numbers: tuple[str, ...] = ()) -> str:
-    """Pick an unused account name, such as credit, credit-1234 or credit-2."""
+def new_short_name(conn: sqlite3.Connection, statement_type: str, numbers: tuple[str, ...] = ()) -> str:
+    """Pick an unused short name, such as credit, credit-1234 or credit-2."""
     kind = STATEMENT_TYPES[statement_type]
     taken = {
         row[0]
-        for table in ("accounts", "source_files", "transactions")
-        for row in conn.execute(
-            f"SELECT DISTINCT account_name FROM {table} WHERE institution = ?", (kind.institution,)
-        )
+        for row in conn.execute("SELECT short_name FROM accounts WHERE institution = ?", (kind.institution,))
     }
-    base = kind.account_name
+    base = kind.short_name
     candidates = [base, *(f"{base}-{number}" for number in numbers if re.fullmatch(r"\w{4}", number, re.ASCII))]
     candidates += [f"{base}-{n}" for n in range(2, len(taken) + 3)]
     return next(name for name in candidates if name not in taken)
 
 
 def create_account(
-    conn: sqlite3.Connection, statement_type: str, display_name: str | None, numbers: tuple[str, ...] = ()
+    conn: sqlite3.Connection,
+    owner_id: int | None,
+    statement_type: str,
+    display_name: str | None,
+    numbers: tuple[str, ...] = (),
 ) -> Account:
-    kind = STATEMENT_TYPES[statement_type]
-    name = new_account_name(conn, statement_type, numbers)
-    display_name = (display_name or "").strip() or suggest_display_name(statement_type, numbers)
-    ensure_account(conn, kind.institution, name, statement_type, display_name, numbers)
-    return Account(kind.institution, name, statement_type, display_name, numbers=numbers)
+    """Add an account of a person, or of the whole household with None."""
+    account = _add_account(
+        conn, owner_id, STATEMENT_TYPES[statement_type].institution,
+        new_short_name(conn, statement_type, numbers), statement_type,
+        (display_name or "").strip() or suggest_display_name(statement_type, numbers),
+    )
+    _add_numbers(conn, account.id, numbers)
+    return find_account(conn, account.id)
+
+
+# Accounts that something refers to, and those whose statements include such an account.
+_IN_USE = """
+    WITH used AS (
+        SELECT account_id AS id FROM source_files UNION SELECT account_id FROM transactions
+        UNION SELECT when_account_id FROM category_rules WHERE when_account_id IS NOT NULL
+    )
+    SELECT id FROM used
+    UNION SELECT savings_of FROM accounts WHERE savings_of IS NOT NULL AND id IN used
+"""
+
+
+def delete_unused(conn: sqlite3.Connection, account_id: int | None = None) -> None:
+    """Delete every account that nothing refers to, or only this one with its savings part."""
+    conn.execute(
+        f"DELETE FROM accounts WHERE id NOT IN ({_IN_USE}) AND (? IS NULL OR ? IN (id, savings_of))",
+        (account_id, account_id),
+    )
 
 
 # --- YAML -----------------------------------------------------------------------
 
-
-Dates = tuple[str | None, str | None]  # opened and closed
-
-
-def _dates_of_account(dates: list[Dates]) -> Dates:
-    """An account opened with its first number, and is closed when every number is."""
-    opened, closed = ([value for value in column if value] for column in zip(*dates))
-    return min(opened, default=None), max(closed) if closed and len(closed) == len(dates) else None
+SHARED = "shared"  # in place of an owner's name
 
 
-def to_entries(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """List the accounts as in accounts.yaml, which has one entry per number with its dates.
+def to_yaml(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+    """The people and accounts as in accounts.yaml. Names stand in for IDs, so it can rebuild a ledger."""
+    def present(values: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in values.items() if value not in (None, [])}
 
-    The account's own dates are added when they don't follow from those.
-    """
-    entries = []
-    for account in list_accounts(conn):
-        numbers = [tuple(row) for row in conn.execute(
-            "SELECT last4, n.opened_date, n.closed_date FROM account_numbers n JOIN accounts a ON a.id = account_id "
-            "WHERE institution = ? AND account_name = ? ORDER BY n.rowid", account.key,
-        )]
-        own = (account.opened_date, account.closed_date)
-        extra = {}
-        if not any(row[1] or row[2] for row in numbers):
-            numbers = [(row[0], *own) for row in numbers] or [(None, *own)]
-        elif _dates_of_account([row[1:] for row in numbers]) != own:
-            extra = {"account_opened_date": own[0], "account_closed_date": own[1]}
-        for last4, opened, closed in numbers:
-            values = {
-                "last4": last4,
-                "institution": account.institution,
-                "account_name": account.name,
-                "opened_date": opened,
-                "closed_date": closed,
+    names: dict[int, list[str]] = defaultdict(list)
+    for person_id, name in conn.execute("SELECT person_id, name FROM person_statement_names ORDER BY person_id, name"):
+        names[person_id].append(name)
+    numbers: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for account_id, *row in conn.execute(
+        "SELECT account_id, last4, opened_date, closed_date FROM account_numbers ORDER BY rowid"
+    ):
+        numbers[account_id].append(present(dict(zip(("last4", "opened_date", "closed_date"), row))))
+    people, known = list_people(conn), accounts_by_id(conn)
+    return {
+        "people": [present({"name": name, "statement_names": names[person_id]}) for person_id, name in people.items()],
+        "accounts": [
+            present({
+                "account": account.slug,
+                "owner": SHARED if account.owner_id is None else people[account.owner_id],
                 "statement_type": account.statement_type,
                 "display_name": account.display_name,
-            }
-            entries.append({key: value for key, value in values.items() if value is not None} | extra)
-    return entries
+                "opened_date": account.opened_date,
+                "closed_date": account.closed_date,
+                "savings_of": known[account.savings_of].slug if account.savings_of else None,
+                "numbers": numbers[account.id],
+            })
+            for account in known.values()
+        ],
+    }
+
+
+_ENTRY_KEYS = {
+    "account", "owner", "statement_type", "display_name", "opened_date", "closed_date", "savings_of", "numbers",
+}
 
 
 def _text(entry: dict[str, Any], key: str) -> str | None:
-    return str(entry[key]) if entry.get(key) not in (None, "") else None
+    return str(entry[key]).strip() or None if entry.get(key) is not None else None
 
 
-def entry_key(entry: dict[str, Any]) -> tuple[str, str, str | None]:
-    return (
-        entry.get("institution") or "",
-        entry.get("account_name") or entry.get("account") or "",
-        _text(entry, "last4"),
-    )
+def read_yaml(data: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The people and accounts of accounts.yaml, or an AccountError that says what is wrong with it."""
+    lists = [data.get(key) or [] for key in ("people", "accounts")] if isinstance(data, dict) else [None]
+    if not all(isinstance(items, list) for items in lists):
+        raise AccountError("accounts.yaml needs a list of accounts.")
+    people, entries = lists
+    if not all(isinstance(item, dict) for item in (*people, *entries)):
+        raise AccountError("accounts.yaml has an entry that isn't a person or an account.")
+    names = [_text(person, "name") for person in people]
+    if None in names or any(name.lower() == SHARED for name in names):
+        raise AccountError(f"Everyone in accounts.yaml needs a name, and it can't be “{SHARED}”.")
+    for entry in entries:
+        slug = _text(entry, "account")
+        if slug is None:
+            raise AccountError("accounts.yaml has an entry without an account, such as “account: chase/checking”.")
+        split_slug(slug)
+        if unknown := sorted(map(str, entry.keys() - _ENTRY_KEYS)):
+            raise AccountError(f"accounts.yaml says something about {slug} that LedgerLift doesn't know: {unknown[0]}")
+    for values, what in ((names, "person"), ([_text(entry, "account") for entry in entries], "account")):
+        if repeated := [value for value, uses in Counter(value.lower() for value in values).items() if uses > 1]:
+            raise AccountError(f"accounts.yaml has the {what} {repeated[0]} more than once.")
+    return people, entries
 
 
-def distinct(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The last entry for each number, and every one without a number."""
-    keys = {(entry_key(entry), None if entry_key(entry)[2] else n): entry for n, entry in enumerate(entries)}
-    return list(keys.values())
+def _owner(conn: sqlite3.Connection, entry: dict[str, Any]) -> int | None:
+    name = _text(entry, "owner")
+    people = {known.lower(): person_id for person_id, known in list_people(conn).items()}
+    if name is None:
+        if len(people) > 1:
+            raise AccountError(f"accounts.yaml doesn't say whose account {entry['account']} is.")
+        return first_person(conn)
+    if name.lower() == SHARED:
+        return None
+    if name.lower() not in people:
+        raise AccountError(f"accounts.yaml gives {entry['account']} to {name}, who isn't one of its people.")
+    return people[name.lower()]
 
 
-def add_number(conn: sqlite3.Connection, entry: dict[str, Any]) -> None:
-    """Save the number of an accounts.yaml entry with its dates. The account has to exist."""
-    institution, name, last4 = entry_key(entry)
-    conn.execute(
-        "INSERT INTO account_numbers (account_id, last4, opened_date, closed_date) "
-        "SELECT id, ?, ?, ? FROM accounts WHERE institution = ? AND account_name = ? "
-        "ON CONFLICT(account_id, last4) DO UPDATE SET opened_date = excluded.opened_date, "
-        "closed_date = excluded.closed_date",
-        (last4, _text(entry, "opened_date"), _text(entry, "closed_date"), institution, name),
-    )
+def save_people(conn: sqlite3.Connection, people: Iterable[dict[str, Any]]) -> None:
+    for person in people:
+        name = _text(person, "name")
+        conn.execute("INSERT OR IGNORE INTO people (name) VALUES (?)", (name,))
+        [person_id] = conn.execute("SELECT id FROM people WHERE name = ?", (name,)).fetchone()
+        conn.execute("DELETE FROM person_statement_names WHERE person_id = ?", (person_id,))
+        conn.executemany(
+            "INSERT OR IGNORE INTO person_statement_names (person_id, name) VALUES (?, ?)",
+            [(person_id, str(text).strip()) for text in person.get("statement_names") or []],
+        )
 
 
 def save_entries(conn: sqlite3.Connection, entries: Iterable[dict[str, Any]]) -> None:
-    """Save accounts.yaml entries. Those for one account are combined, and all their dates count.
-
-    Files from before accounts had types and names leave those as they are.
-    """
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for entry in distinct(entries):
-        groups[entry_key(entry)[:2]].append(entry)
-    for (institution, name), rows in groups.items():
-        dates = [(_text(row, "opened_date"), _text(row, "closed_date")) for row in rows]
-        given = next((row for row in rows if "account_opened_date" in row or "account_closed_date" in row), None)
-        opened, closed = _dates_of_account(dates) if given is None else (
-            _text(given, "account_opened_date"), _text(given, "account_closed_date")
-        )
-        kind = next((v for row in rows if (v := _text(row, "statement_type")) in STATEMENT_TYPES), None)
-        ensure_account(conn, institution, name, kind)
+    """Save accounts as read_yaml returned them. Each replaces what was known about that account."""
+    entries, saved = list(entries), {}
+    for entry in entries:
+        institution, short_name = split_slug(_text(entry, "account"))
+        owner_id = _owner(conn, entry)
+        kind = _text(entry, "statement_type")
+        account = find_by_name(conn, institution, short_name) or _add_account(conn, owner_id, institution, short_name)
+        saved[account.slug] = account.id
         conn.execute(
-            "UPDATE accounts SET opened_date = ?, closed_date = ?, statement_type = COALESCE(?, statement_type), "
-            "display_name = COALESCE(?, display_name) WHERE institution = ? AND account_name = ?",
+            "UPDATE accounts SET owner_id = ?, statement_type = COALESCE(?, statement_type), display_name = ?, "
+            "opened_date = ?, closed_date = ? WHERE id = ?",
             (
-                opened, closed, kind,
-                next((value for row in rows if (value := _text(row, "display_name"))), None),
-                institution, name,
+                owner_id, kind if kind in STATEMENT_TYPES else None, _text(entry, "display_name"),
+                _text(entry, "opened_date"), _text(entry, "closed_date"), account.id,
             ),
         )
+        conn.execute("DELETE FROM account_numbers WHERE account_id = ?", (account.id,))
+        add_entry_numbers(conn, account.id, entry)
+    for entry in entries:
+        if (parent := _text(entry, "savings_of")) is not None:
+            # Both are in the same statements, so they have the same owner.
+            main, part = find_by_slug(conn, parent), saved[_text(entry, "account")]
+            conn.execute("UPDATE accounts SET savings_of = NULL WHERE savings_of = ? AND id != ?", (main.id, part))
+            conn.execute("UPDATE accounts SET savings_of = ?, owner_id = ? WHERE id = ?", (main.id, main.owner_id, part))
+
+
+def add_entry_numbers(conn: sqlite3.Connection, account_id: int, entry: dict[str, Any]) -> int:
+    """Add the numbers of an accounts.yaml entry that the account doesn't have. Returns how many."""
+    return conn.executemany(
+        "INSERT OR IGNORE INTO account_numbers (account_id, last4, opened_date, closed_date) VALUES (?, ?, ?, ?)",
+        [
+            (account_id, *(_text(number, key) for key in ("last4", "opened_date", "closed_date")))
+            for number in entry.get("numbers") or []
+        ],
+    ).rowcount
+
+
+def forget_other_people(conn: sqlite3.Connection, people: list[dict[str, Any]]) -> None:
+    """After replacing all accounts, delete the people who aren't listed and have none."""
+    if people:
         conn.execute(
-            "DELETE FROM account_numbers WHERE last4 IS NULL AND account_id = "
-            "(SELECT id FROM accounts WHERE institution = ? AND account_name = ?)", (institution, name),
+            "DELETE FROM people WHERE lower(name) NOT IN (SELECT lower(value) FROM json_each(?)) "
+            "AND NOT EXISTS (SELECT 1 FROM accounts WHERE owner_id = people.id)",
+            (json.dumps([_text(person, "name") for person in people]),),
         )
-        for row, own in zip(rows, dates):
-            # One entry without a number says nothing that the account doesn't.
-            if entry_key(row)[2] is not None or (len(rows) > 1 and any(own)):
-                add_number(conn, row)

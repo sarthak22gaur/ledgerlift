@@ -19,7 +19,7 @@ def test_review_confirmations_survive_enrichment_and_reparse(tmp_db, paths, monk
             source_file_hash=file_hash,
             source_file_path=str(path),
             metadata=StatementMetadata(
-                institution="chase", account_name="credit", account_type="credit",
+                account_type="credit",
                 statement_start_date=date(2025, 1, 1),
                 statement_end_date=date(2025, 1, 31),
             ),

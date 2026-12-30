@@ -4,9 +4,9 @@ import KpiCard from "@/components/dashboard/kpi-card";
 import CategoryBadge from "@/components/ui/category-badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { useAccountLabels } from "@/lib/api";
+import { useApi, type FilterOptions } from "@/lib/api";
 import { formatCurrency } from "@/lib/currency";
-import { formatInstitution } from "@/lib/display-names";
+import { accountName, formatInstitution } from "@/lib/display-names";
 import { filtersToSearchParams } from "@/lib/filters";
 import { monthlyTransactionUrl, monthlyUrl, nonDateFilters } from "@/lib/monthly";
 import { count } from "@/lib/statements";
@@ -37,14 +37,14 @@ function PriorChange({ category }: { category: MonthlyCategory }) {
 }
 
 export function MonthlyScope({ data }: { data: MonthlyOverview }) {
-  const accountLabel = useAccountLabels();
+  const accounts = useApi<FilterOptions>("/api/filter-options").data?.accounts ?? [];
   const labels: Record<string, string> = { institutions: "Bank", accounts: "Account", categories: "Category", merchants: "Merchant", direction: "In or out", minAmount: "Minimum amount", maxAmount: "Maximum amount", search: "Search", uncategorizedOnly: "Only uncategorized", transferCandidatesOnly: "Only possible transfers" };
   const active = [...filtersToSearchParams(nonDateFilters(data.filters)).entries()];
   if (!active.length) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs" aria-label="Active monthly filters">
       <span className="font-medium text-muted-foreground">Showing only</span>
-      {active.map(([key, value]) => <span key={key} className="max-w-full break-words rounded-md bg-muted px-2 py-1">{labels[key] ?? key}: {key === "accounts" ? value.split(",").map(accountLabel).join(", ") : key === "institutions" ? value.split(",").map(formatInstitution).join(", ") : value === "debit" ? "Money out" : value === "credit" ? "Money in" : value}</span>)}
+      {active.map(([key, value]) => <span key={key} className="max-w-full break-words rounded-md bg-muted px-2 py-1">{labels[key] ?? key}: {key === "accounts" ? value.split(",").map((id) => accountName(accounts, Number(id))).join(", ") : key === "institutions" ? value.split(",").map(formatInstitution).join(", ") : value === "debit" ? "Money out" : value === "credit" ? "Money in" : value}</span>)}
       <Link href={monthlyUrl(data.month, {})} className="rounded-sm underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring">Clear filters</Link>
     </div>
   );

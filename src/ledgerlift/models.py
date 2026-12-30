@@ -40,29 +40,9 @@ class TransactionType(str, enum.Enum):
     UNKNOWN = "unknown"
 
 
-class SourceFileEntry(BaseModel):
-    """Tracks state for a single source file in the SQLite store."""
-
-    file_hash: str
-    relative_path: str
-    institution: str
-    account_name: str
-    parse_status: ParseStatus = ParseStatus.PENDING
-    parse_error: str | None = None
-    parsed_at: datetime | None = None
-    enrich_status: EnrichStatus = EnrichStatus.PENDING
-    enriched_at: datetime | None = None
-    enriched_transaction_count: int | None = None
-    unresolved_merchant_count: int | None = None
-    unresolved_category_count: int | None = None
-    created_at: datetime | None = None
-
-
 class StatementMetadata(BaseModel):
     """Metadata extracted from a parsed statement."""
 
-    institution: str
-    account_name: str
     account_type: str = "checking"
     statement_start_date: date | None = None
     statement_end_date: date | None = None
@@ -105,8 +85,7 @@ class CanonicalTransaction(BaseModel):
     transaction_id: str
     source_file_hash: str
     source_file_path: str
-    institution: str
-    account_name: str
+    account_id: int
     account_type: str
     statement_start_date: date | None = None
     statement_end_date: date | None = None

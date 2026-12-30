@@ -291,7 +291,7 @@ function CategoryRuleForm({ initial, onSubmit, ...end }: FormProps<CategoryRuleE
     e.preventDefault();
     const merchantList = merchants.split(",").map((m) => m.trim()).filter(Boolean);
     // Conditions this form has no fields for.
-    const { transaction_type, institution, account_name } = initial?.when ?? {};
+    const { transaction_type, institution, account_id } = initial?.when ?? {};
     onSubmit({
       ...(initial?.rule_id !== undefined ? { rule_id: initial.rule_id } : {}),
       id: initial?.id ?? (slugify(category) || `rule-${Date.now()}`),
@@ -299,7 +299,7 @@ function CategoryRuleForm({ initial, onSubmit, ...end }: FormProps<CategoryRuleE
       when: {
         ...(transaction_type ? { transaction_type } : {}),
         ...(institution ? { institution } : {}),
-        ...(account_name ? { account_name } : {}),
+        ...(account_id ? { account_id } : {}),
         ...(merchantList.length > 0 ? { merchant_normalized: merchantList } : {}),
         ...(text ? { description_regex: isPattern ? text : escapeText(text) } : {}),
         ...(direction ? { direction } : {}),

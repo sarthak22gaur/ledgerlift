@@ -4,13 +4,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { mutate } from "swr";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import OverlapsPage from "@/app/statements/overlaps/page";
+import AccountsPage from "@/app/accounts/page";
 import { AddFiles } from "@/components/statements/add-files";
 import { ImportList } from "@/components/statements/import-list";
 import { StatementList } from "@/components/statements/statement-list";
 import type { ImportItem, Question, Statement } from "@/lib/statements";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/statements" }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/statements", useSearchParams: () => new URLSearchParams() }));
 
 type Call = { method: string; path: string; body: unknown };
 
@@ -34,7 +34,7 @@ beforeEach(() => {
       return answer(call);
     }
     if (path === "/api/status") return Response.json({ refreshing: false, refreshes: 0, error: null, job: null, jobs: 0 });
-    if (path === "/api/filter-options") return Response.json({ institutions: [], categories: [], accounts: [], accountNames: {}, merchants: [] });
+    if (path === "/api/filter-options") return Response.json({ institutions: [], categories: [], accounts: [], merchants: [] });
     return answer({ method: "GET", path, body: undefined });
   });
 });
@@ -61,31 +61,22 @@ const question = (id: string, kind: Question["kind"] = "same"): Question => ({
     ledger: { ...purchase(`Old ${id}`), override: "Gifts" }, file: { ...purchase(`New ${id}`), override: "Home" },
   }],
 });
+const myCard = { id: 7, name: "My card", institution: "chase", ownerId: 1 };
 const item = (details: Partial<ImportItem>): ImportItem => ({
   id: "abc", name: "a.csv", state: "ready", changed: false, alone: false, period: { start: "2026-01-01", end: "2026-01-31" }, transactions: 2,
-  account: { institution: "chase", account: "credit", name: "My card" },
-  accounts: [{ institution: "chase", account: "credit", name: "My card" }],
+  account: myCard, accounts: [myCard],
   new_accounts: [{ statement_type: "chase_credit", label: "Chase credit card", name: "Chase credit card ••1234" }], ...details,
 });
 
 describe("saved statements", () => {
-  const statement = (name: string, wrong_dates: boolean): Statement => ({
-    file_hash: name, relative_path: `amex/credit/2024/${name}`, institution: "amex", account_name: "credit", parse_error: null,
-    statement_id: name, statement_start_date: "2023-08-10", statement_end_date: "2024-08-25", transaction_count: 2, balance_check: null, wrong_dates,
+  const statement = (name: string, id: number, account: string): Statement => ({
+    file_hash: name, relative_path: `amex/credit/2024/${name}`, account: { id, name: account, institution: "amex", ownerId: 1 }, parse_error: null,
+    statement_id: name, statement_start_date: "2023-08-10", statement_end_date: "2024-08-25", transaction_count: 2, balance_check: null,
   });
 
-  it("names the files with wrong dates and reads only those again", async () => {
-    answer = (call) => Response.json(call.path.includes("two") ? { problem: "It is gone." } : { problem: null });
-    await mount(<StatementList statements={[statement("one.csv", true), statement("two.csv", true), statement("fine.csv", false)]} accounts={[]} />);
-    expect(container.textContent).toContain("again to correct them: one.csv, two.csv");
-    await click("Read again");
-    expect(calls.map((call) => call.path)).toEqual(["/api/statements/one.csv/reprocess", "/api/statements/two.csv/reprocess"]);
-    expect(container.textContent).toContain("two.csv: It is gone.");
-  });
-
-  it("says nothing when all dates are right", async () => {
-    await mount(<StatementList statements={[statement("fine.csv", false)]} accounts={[]} />);
-    expect(container.textContent).not.toContain("wrong year");
+  it("keeps accounts with the same name apart", async () => {
+    await mount(<StatementList statements={[statement("one.csv", 1, "Card"), statement("two.csv", 1, "Card"), statement("three.csv", 2, "Card")]} accounts={[]} />);
+    expect([...container.querySelectorAll("summary")].map((summary) => summary.textContent)).toEqual(["Card · 2 files", "Card · 1 file"]);
   });
 });
 
@@ -111,6 +102,14 @@ describe("files being added", () => {
     await click("A new account");
     await click("Use this account");
     expect(calls[0].body).toEqual({ account: { statement_type: "chase_credit", name: "Chase credit card ••1234" } });
+  });
+
+  it("sends the ID of an account that exists", async () => {
+    items = [item({ state: "needs_account", account: undefined })];
+    await mount(<ImportList />);
+    await click("My card");
+    await click("Use this account");
+    expect(calls[0].body).toEqual({ account: { id: 7 } });
   });
 
   it("imports only the chosen file, and says so when it adds only some of its transactions", async () => {
@@ -162,35 +161,13 @@ describe("adding files", () => {
   });
 });
 
-describe("overlap check", () => {
-  it("sends earlier answers again when an answer leads to another question", async () => {
-    const account = (questions: Question[], repeated = [purchase("Coffee")]) => (
-      { accounts: [{ institution: "amex", account: "credit", files: 2, repeated, questions, unlinked: [] }] }
-    );
-    answer = () => Response.json(account([question("q1")]));
-    await mount(<OverlapsPage />);
-    expect(container.textContent).toContain("1 purchase counted twice");
-    await click("Same purchase");
-    answer = (call) => Response.json(call.method === "POST" ? account([question("q2", "override")]) : { accounts: [] });
-    await click("Count each purchase once");
-    await click("Keep “Gifts”");
-    answer = (call) => Response.json(call.method === "POST" ? account([]) : { accounts: [] });
-    await click("Count each purchase once");
-    expect(calls.map((call) => call.body)).toEqual([{ answers: { q1: "same" } }, { answers: { q1: "same", q2: "first" } }]);
-    // Nothing was merged while a question was open, so the purchase counts once here.
-    expect(container.textContent).toContain("1 purchase is no longer counted twice");
-  });
-
-  it("has a file read again before it is compared", async () => {
-    const unlinked = [{ id: "h1", name: "old.csv" }];
-    const account = { institution: "amex", account: "credit", files: 1, repeated: [], questions: [], unlinked };
-    answer = () => Response.json({ accounts: [account] });
-    await mount(<OverlapsPage />);
-    expect(container.textContent).toContain("old.csv");
-    expect(container.textContent).not.toContain("Count each purchase once");
-    answer = (call) => Response.json(call.method === "POST" ? { problem: null } : { accounts: [{ ...account, unlinked: [], repeated: [purchase("Coffee")] }] });
-    await click("Read again");
-    expect(calls.map((call) => call.path)).toEqual(["/api/statements/h1/reprocess"]);
-    expect(container.textContent).toContain("1 purchase counted twice");
+describe("the accounts page", () => {
+  it("shows the accounts whichever answer arrives last", async () => {
+    const editor = { accounts: [{ ...myCard, statement_type: "chase_credit", numbers: ["1234"], statements: 1 }], kinds: [] };
+    answer = ({ path }) => Response.json(path === "/api/rules/accounts" ? editor : []);
+    await act(async () => { root = createRoot(container); root.render(<AccountsPage />); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(container.textContent).toContain("New account");
+    expect(container.textContent).toContain("My card");
   });
 });

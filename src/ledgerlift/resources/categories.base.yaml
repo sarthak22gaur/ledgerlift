@@ -8,7 +8,7 @@
 #   transaction_type: list of transaction types (any must match)
 #   direction: "debit" or "credit"
 #   institution: institution name
-#   account_name: account name
+#   account: one account, as bank/account, such as chase/checking
 #
 # assign: what to set
 #   category: category name

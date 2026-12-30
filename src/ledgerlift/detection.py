@@ -56,7 +56,7 @@ def detect(path: Path, file_hash: str) -> Detected:
     reasons = []
     for kind in candidates:
         try:
-            read = read_statement(path, file_hash, kind.id, kind.institution, kind.account_name)
+            read = read_statement(path, file_hash, kind.id)
             if read.parsed.metadata.statement_end_date is None:
                 raise ParseError("LedgerLift couldn't find the dates this file covers.")
         except ParseError as exc:
@@ -128,14 +128,13 @@ def covered_by_saved(statement: sqlite3.Row) -> Covered:
     return Covered(start, end, tuple(filter(None, (statement["account_numbers"] or "").split(","))))
 
 
-def is_covered(
-    conn: sqlite3.Connection, file_hash: str, institution: str, account_name: str, days: Covered
-) -> bool:
+def is_covered(conn: sqlite3.Connection, file_hash: str, account_id: int, days: Covered) -> bool:
     """Whether the account already has another statement for these days."""
     return any(
         days.overlaps(covered_by_saved(row))
         for row in conn.execute(
-            "SELECT * FROM statements WHERE institution = ? AND account_name = ? AND source_file_hash != ?",
-            (institution, account_name, file_hash),
+            "SELECT s.* FROM statements s JOIN source_files f ON f.file_hash = s.source_file_hash "
+            "WHERE f.account_id = ? AND f.file_hash != ?",
+            (account_id, file_hash),
         )
     )

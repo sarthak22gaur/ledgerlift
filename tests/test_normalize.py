@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 
+from ledgerlift.accounts import Account
 from ledgerlift.models import (
     Direction,
     ParsedStatement,
@@ -17,7 +18,7 @@ from ledgerlift.models import (
 from ledgerlift.normalize import (
     classify_transaction_type,
     generate_transaction_id,
-    normalize_statement,
+    normalize_rows,
 )
 from ledgerlift.utils.money import parse_amount
 from ledgerlift.utils.text import normalize_description
@@ -131,14 +132,16 @@ class TestTransactionIdStability:
         assert id1 != id2
 
 
+CHECKING = Account(7, 1, "chase", "checking")
+SAVINGS = Account(8, 1, "chase", "savings")
+
+
 class TestNormalizeStatement:
     def _make_parsed(self, transactions: list[RawTransaction]) -> ParsedStatement:
         return ParsedStatement(
             source_file_hash="testhash123",
             source_file_path="/test/path.pdf",
             metadata=StatementMetadata(
-                institution="chase",
-                account_name="checking",
                 statement_start_date=date(2023, 1, 1),
                 statement_end_date=date(2023, 1, 31),
             ),
@@ -158,7 +161,7 @@ class TestNormalizeStatement:
             ),
         ])
 
-        result = normalize_statement(parsed)
+        result = normalize_rows(parsed, CHECKING)
         assert len(result) == 1
 
         txn = result[0]
@@ -166,7 +169,7 @@ class TestNormalizeStatement:
         assert txn.amount == Decimal("-150.00")
         assert txn.direction == Direction.DEBIT
         assert txn.transaction_type == TransactionType.ACH
-        assert txn.institution == "chase"
+        assert txn.account_id == 7
 
     def test_credit_positive_amount(self) -> None:
         parsed = self._make_parsed([
@@ -178,7 +181,7 @@ class TestNormalizeStatement:
             ),
         ])
 
-        result = normalize_statement(parsed)
+        result = normalize_rows(parsed, CHECKING)
         assert len(result) == 1
         assert result[0].amount == Decimal("2500.00")
         assert result[0].direction == Direction.CREDIT
@@ -192,8 +195,7 @@ class TestNormalizeStatement:
             ),
         ])
 
-        result = normalize_statement(parsed)
-        assert len(result) == 0
+        assert normalize_rows(parsed, CHECKING) == [None]
 
     def test_duplicate_rows_get_distinct_ids(self) -> None:
         parsed = self._make_parsed([
@@ -211,6 +213,23 @@ class TestNormalizeStatement:
             ),
         ])
 
-        result = normalize_statement(parsed)
+        result = normalize_rows(parsed, CHECKING)
         assert len(result) == 2
         assert result[0].transaction_id != result[1].transaction_id
+
+    def test_savings_rows_go_to_the_savings_account(self) -> None:
+        row = RawTransaction(date_str="01/10", description="INTEREST", amount_str="1.00", direction=Direction.CREDIT)
+        parsed = self._make_parsed([row, row.model_copy(update={"section": "savings"})])
+
+        checking, savings = normalize_rows(parsed, CHECKING, SAVINGS)
+        assert (checking.account_id, checking.account_type) == (7, "checking")
+        assert (savings.account_id, savings.account_type) == (8, "savings")
+        assert checking.transaction_id != savings.transaction_id
+
+
+def test_ids_are_the_same_as_ever() -> None:
+    """Saved corrections name these. They were made before accounts had IDs."""
+    assert generate_transaction_id("chase", "checking", "2023-01-15", "-50.00", "PURCHASE", "hash1", 0) == "fe067ff957544b88"
+    assert generate_transaction_id(
+        "sofi", "savings", "2024-02-29", "2500.00", "INTEREST", "hash2", 3, reference_number="ref", raw_date_key="Feb 29"
+    ) == "3371769ee19ccc06"

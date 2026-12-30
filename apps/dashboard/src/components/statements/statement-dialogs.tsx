@@ -27,7 +27,7 @@ export function ChangeAccountDialog({ statement, title, accounts, onClose }: Dia
   const [covered, setCovered] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const current = accounts.find((a) => a.institution === statement.institution && a.account === statement.account_name);
+  const current = accounts.find((a) => a.id === statement.account.id);
   const others = accounts.filter((a) => a !== current && a.statement_type && a.statement_type === current?.statement_type);
 
   async function move(account: ChosenAccount, given: Answers, anyway = false) {
@@ -84,7 +84,7 @@ export function ChangeAccountDialog({ statement, title, accounts, onClose }: Dia
           </>
         ) : (
           <AccountChoice
-            accounts={others.map((a) => ({ institution: a.institution, account: a.account, name: a.display_name ?? null }))}
+            accounts={others}
             newAccounts={[{ label: "e.g. Travel card", name: "" }]}
             submitLabel="Move statement"
             busy={busy}

@@ -168,8 +168,6 @@ class DeserveCreditPDFParser(BaseParser):
             ending_balance = parse_amount(m.group(1))
 
         return StatementMetadata(
-            institution="deserve",
-            account_name="credit",
             account_type="credit",
             statement_start_date=start_date,
             statement_end_date=end_date,

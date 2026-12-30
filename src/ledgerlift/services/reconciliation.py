@@ -6,6 +6,7 @@ import sqlite3
 from datetime import date
 from decimal import Decimal
 
+from ledgerlift.accounts import Account, accounts_by_id
 from ledgerlift.models import Direction, ParsedStatement, RawTransaction, StatementMetadata
 from ledgerlift.reconciliation import ReconciliationResult, reconcile_statement
 
@@ -34,8 +35,6 @@ def load_statement(conn: sqlite3.Connection, row: sqlite3.Row) -> ParsedStatemen
         source_file_hash=row["source_file_hash"],
         source_file_path=row["source_file_hash"],
         metadata=StatementMetadata(
-            institution=row["institution"],
-            account_name=row["account_name"],
             account_type=row["account_type"],
             statement_start_date=_date(row["statement_start_date"]),
             statement_end_date=_date(row["statement_end_date"]),
@@ -59,11 +58,13 @@ def load_statement(conn: sqlite3.Connection, row: sqlite3.Row) -> ParsedStatemen
     )
 
 
-def reconcile_all(conn: sqlite3.Connection) -> dict[str, ReconciliationResult]:
-    """Return a result per statement ID. Statements that can't be checked are left out."""
-    results = {}
-    for row in conn.execute("SELECT * FROM statements").fetchall():
+def reconcile_all(conn: sqlite3.Connection) -> dict[str, tuple[Account, ReconciliationResult]]:
+    """Return the account and result of each statement ID. Statements that can't be checked are left out."""
+    known, results = accounts_by_id(conn), {}
+    for row in conn.execute(
+        "SELECT s.*, f.account_id FROM statements s JOIN source_files f ON f.file_hash = s.source_file_hash"
+    ).fetchall():
         result = reconcile_statement(load_statement(conn, row))
         if result is not None:
-            results[row["id"]] = result
+            results[row["id"]] = known[row["account_id"]], result
     return results

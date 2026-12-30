@@ -51,14 +51,12 @@ _MERCHANT_SPENDING = f"merchant_normalized IS NOT NULL AND amount < 0 AND {NOT_D
 
 _MERCHANT_SORTS = {"merchant", "amount", "count", "category"}
 _TRANSACTION_SORTS = {
-    "transaction_date",
-    "posted_date",
-    "amount",
-    "description_normalized",
-    "merchant_normalized",
-    "category_normalized",
-    "institution",
-    "account_name",
+    **{column: column for column in (
+        "transaction_date", "posted_date", "amount", "description_normalized", "merchant_normalized",
+        "category_normalized",
+    )},
+    "institution": "(SELECT institution FROM accounts WHERE id = account_id)",
+    "account": "(SELECT short_name FROM accounts WHERE id = account_id)",
 }
 
 
@@ -75,20 +73,16 @@ def build_where(filters: FilterParams) -> Query:
     if filters.get("endDate"):
         add("transaction_date <= ?", filters["endDate"])
     for key, column in (
-        ("institutions", "institution"),
+        ("accounts", "account_id"),
         ("categories", "category_normalized"),
         ("merchants", "merchant_normalized"),
     ):
         values = filters.get(key)
         if values:
             add(f"{column} IN ({', '.join('?' for _ in values)})", *values)
-    if filters.get("accounts"):
-        # chase/credit is one account. Older links have credit, which means all with that name.
-        add(
-            f"(institution || '/' || account_name IN ({', '.join('?' for _ in filters['accounts'])}) "
-            f"OR account_name IN ({', '.join('?' for _ in filters['accounts'])}))",
-            *filters["accounts"], *filters["accounts"],
-        )
+    if filters.get("institutions"):
+        banks = ", ".join("?" for _ in filters["institutions"])
+        add(f"account_id IN (SELECT id FROM accounts WHERE institution IN ({banks}))", *filters["institutions"])
     if filters.get("direction"):
         add("direction = ?", filters["direction"])
     if filters.get("minAmount") is not None:
@@ -290,7 +284,7 @@ def transactions(
     filters: FilterParams, page: int, page_size: int, sort_by: str, sort_dir: str
 ) -> Query:
     clause, params = build_where(filters)
-    sort = sort_by if sort_by in _TRANSACTION_SORTS else "transaction_date"
+    sort = _TRANSACTION_SORTS.get(sort_by, "transaction_date")
     direction = "ASC" if sort_dir == "asc" else "DESC"
     return f"""
     SELECT * FROM transactions
@@ -359,7 +353,7 @@ def transfer_pairs(filters: FilterParams) -> Query:
         transfer_match_confidence,
         transaction_date,
         ABS(amount) AS abs_amount,
-        institution || '/' || account_name AS account,
+        account_id,
         description_normalized,
         direction,
         is_internal_payment_candidate,
@@ -373,8 +367,8 @@ def transfer_pairs(filters: FilterParams) -> Query:
       a.transaction_date AS date1,
       b.transaction_date AS date2,
       a.abs_amount AS amount,
-      a.account AS account1,
-      b.account AS account2,
+      a.account_id AS account1,
+      b.account_id AS account2,
       a.description_normalized AS description1,
       b.description_normalized AS description2,
       a.direction AS direction1,
@@ -400,7 +394,7 @@ def rule_impact(column: str, label: str) -> Query:
         ))
         FROM (
           SELECT description_raw, transaction_date, amount, institution
-          FROM transactions
+          FROM transactions JOIN accounts ON accounts.id = account_id
           WHERE {column} = ?
           ORDER BY transaction_date DESC
           LIMIT 5
@@ -545,9 +539,7 @@ def account_summary(filters: FilterParams) -> Query:
     clause, params = build_where(filters)
     return f"""
     SELECT
-      institution || '/' || account_name AS id,
-      institution,
-      account_name,
+      account_id,
       account_type,
       MIN(transaction_date) AS first_seen,
       MAX(transaction_date) AS last_seen,
@@ -576,8 +568,8 @@ def account_summary(filters: FilterParams) -> Query:
            AND transfer_pair_id IS NULL
           THEN amount ELSE 0 END)
       , 0) AS total_expenses
-    FROM transactions
+    FROM transactions JOIN accounts ON accounts.id = account_id
     {clause}
-    GROUP BY institution, account_name, account_type
-    ORDER BY institution, account_name
+    GROUP BY account_id, account_type
+    ORDER BY institution, short_name, account_type
   """, params

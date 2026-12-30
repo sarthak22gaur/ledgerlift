@@ -28,11 +28,11 @@ These predicates are in `src/ledgerlift/services/queries.py`.
 
 Filters live in URL search params. `src/lib/filters.ts` parses them for the page, and `src/ledgerlift/services/filters.py` for the API. New filterable dimensions go through both, not per-component state.
 
-An account's filter value is `institution/account_name`. A bare `account_name` from an older link still works. Show accounts with `useAccountLabels`, never the raw value.
+An account's filter value is its ID, as in `accounts=3,7`. Answers describe an account as `NamedAccount`, with the name to show. Where only the ID is known, use `accountName` (`src/lib/display-names.ts`).
 
 ## Routes & Components
 
-- Routes: `src/app/` — `/`, `/transactions`, `/categories`, `/merchants`, `/accounts`, `/statements`, `/statements/overlaps`, `/rules`, `/settings`, `/settings/backup`, `/settings/about`, `/calendar`, `/monthly`, `/review/unresolved`, `/review/transfers`, `/review/categorization`.
+- Routes: `src/app/` — `/`, `/transactions`, `/categories`, `/merchants`, `/accounts`, `/statements`, `/rules`, `/settings`, `/settings/backup`, `/settings/about`, `/calendar`, `/monthly`, `/review/unresolved`, `/review/transfers`, `/review/categorization`.
 - `src/lib/navigation.ts` groups the routes into the six sections of the sidebar and their tabs. Add a new page there.
 - Everything has to be doable in the app. Text on a page never tells people to run a command, except when the app isn't running (`tests/test_ui_text.py`).
 - Static export: no API routes, middleware, or server-side `searchParams`.

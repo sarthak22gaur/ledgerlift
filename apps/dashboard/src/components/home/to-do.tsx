@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { useAccountLabels, useApi, useReviewCounts } from "@/lib/api";
+import { useApi, useReviewCounts } from "@/lib/api";
 import { monthRanges } from "@/lib/months";
-import { count, type Coverage, type Repeats, type Statement } from "@/lib/statements";
+import { count, type Coverage, type Statement } from "@/lib/statements";
 
 const SHOWN_RANGES = 3;
 const SHOWN_ACCOUNTS = 5;
@@ -17,14 +17,13 @@ function Loading() {
 
 /** Statements that the bank should have by now. */
 export function WhatsMissing() {
-  const accountLabel = useAccountLabels();
   const { data, error } = useApi<Coverage[]>("/api/coverage");
-  const missing = (data ?? []).filter((account) => account.missing_months.length > 0);
-  const row = (account: Coverage) => {
-    const ranges = monthRanges(account.missing_months);
+  const missing = (data ?? []).filter((coverage) => coverage.missing_months.length > 0);
+  const row = ({ account, missing_months }: Coverage) => {
+    const ranges = monthRanges(missing_months);
     return (
-      <li key={`${account.institution}/${account.account_name}`}>
-        <span className="font-medium">{accountLabel(`${account.institution}/${account.account_name}`)}:</span>{" "}
+      <li key={account.id}>
+        <span className="font-medium">{account.name}:</span>{" "}
         {ranges.slice(0, SHOWN_RANGES).join(", ")}
         {ranges.length > SHOWN_RANGES && `, and ${ranges.length - SHOWN_RANGES} earlier`}
       </li>
@@ -59,21 +58,15 @@ export function WhatsMissing() {
 /** Everything that may make the numbers wrong, with where to settle it. */
 export function NeedsAttention() {
   const statements = useApi<Statement[]>("/api/statements");
-  const repeats = useApi<{ accounts: Repeats[] }>("/api/statements/overlaps");
   const counts = useReviewCounts();
-  const error = statements.error ?? repeats.error;
   const files = statements.data ?? [];
   const number = (test: (statement: Statement) => boolean) => files.filter(test).length;
   const unreadable = number((statement) => !!statement.parse_error);
   const unbalanced = number((statement) => statement.balance_check?.matches === false);
-  const wrongDates = number((statement) => statement.wrong_dates);
-  const overlapping = repeats.data?.accounts.length ?? 0;
 
   const items = [
     { n: unreadable, text: `${count(unreadable, "statement")} couldn't be read`, href: "/statements?show=problems" },
     { n: unbalanced, text: `${count(unbalanced, "statement")} where the balances don't add up`, href: "/statements?show=problems" },
-    { n: wrongDates, text: `${count(wrongDates, "statement")} that may have wrong dates`, href: "/statements" },
-    { n: overlapping, text: "Some files cover the same days", href: "/statements/overlaps" },
     { n: counts?.unresolved ?? 0, text: `${count(counts?.unresolved ?? 0, "transaction")} without a category`, href: "/review/unresolved" },
   ].filter((item) => item.n > 0);
 
@@ -81,7 +74,7 @@ export function NeedsAttention() {
     <Card>
       <CardHeader><CardTitle><h2>Needs attention</h2></CardTitle></CardHeader>
       <CardContent>
-        {error ? <p role="alert" className="text-destructive">{error.message}</p> : !statements.data || !repeats.data || !counts ? <Loading /> : !items.length ? (
+        {statements.error ? <p role="alert" className="text-destructive">{statements.error.message}</p> : !statements.data || !counts ? <Loading /> : !items.length ? (
           <p className="text-muted-foreground">Nothing. Everything adds up.</p>
         ) : (
           <ul className="-mx-2 space-y-0.5">

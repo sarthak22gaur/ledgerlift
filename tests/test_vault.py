@@ -50,12 +50,10 @@ rules:
 
 _SAMPLE_ACCOUNTS_YAML = """\
 accounts:
-  - last4: "0001"
-    institution: vault_bank
-    account_name: checking
-  - last4: "0002"
-    institution: vault_bank
-    account_name: savings
+  - account: vault_bank/checking
+    numbers: [{last4: "0001"}]
+  - account: vault_bank/savings
+    numbers: [{last4: "0002"}]
 """
 
 _SAMPLE_COUNTERPARTIES_YAML = """\
@@ -736,21 +734,6 @@ def test_failed_first_vault_import_is_retried(vault: Path, broken: str) -> None:
     assert _user_row_counts(conn) == [1, 1, 1, 1, 2, 2]
 
 
-def test_vault_fills_only_the_empty_tables_of_a_dashboard_database(vault: Path) -> None:
-    import sqlite3
-    from ledgerlift.paths import read_resource
-    from ledgerlift.store import get_connection, init_db
-
-    raw = sqlite3.connect(vault / "ledgerlift.sqlite")
-    raw.executescript(read_resource("resources/schema.v3.sql"))
-    raw.execute("INSERT INTO category_overrides (id, pattern, category) VALUES ('mine', 'shop', 'Shopping')")
-    raw.commit()
-    raw.close()
-    conn = get_connection(init_db())
-    assert _overrides(conn, "category_overrides") == [("mine", "shop", None, None, "Shopping", None)]
-    assert _user_row_counts(conn) == [1, 1, 1, 1, 2, 2]
-
-
 def _import_file(db_file: Path, path: Path, data: dict) -> str:
     from click.testing import CliRunner
     from ledgerlift.cli import cli
@@ -780,13 +763,38 @@ def test_reimporting_an_edited_override_file_applies_the_edits(tmp_db, tmp_path:
 
 def test_account_and_counterparty_imports_report_what_changed(tmp_db, tmp_path: Path) -> None:
     db_file, conn = tmp_db
-    account = {"last4": "1234", "institution": "chase", "account_name": "checking"}
+    account = {"account": "chase/checking", "numbers": [{"last4": "1234"}]}
     path = tmp_path / "accounts.yaml"
     _import_file(db_file, path, {"accounts": [account]})
     edited = {**account, "closed_date": "2026-01-31"}
-    assert "Imported 1 accounts" in _import_file(db_file, path, {"accounts": [account, edited]})
+    assert "Imported 1 accounts" in _import_file(db_file, path, {"accounts": [edited]})
     assert [r[0] for r in conn.execute("SELECT closed_date FROM accounts")] == ["2026-01-31"]
 
     path = tmp_path / "internal_counterparties.yaml"
     assert "Imported 1 " in _import_file(db_file, path, {"counterparties": ["Me", "Me"]})
     assert "Imported 1 " in _import_file(db_file, path, {"counterparties": ["Me", "Partner"]})
+
+
+def test_accounts_round_trip_through_yaml(tmp_db, tmp_path: Path) -> None:
+    from ledgerlift import store
+
+    db_file, conn = tmp_db
+    data = {
+        "people": [{"name": "Me", "statement_names": ["MX EXAMPLE"]}, {"name": "Partner"}],
+        "accounts": [
+            {"account": "chase/credit-7777", "owner": "Partner", "statement_type": "chase_credit", "display_name": "Travel card",
+             "closed_date": "2026-01-31", "numbers": [{"last4": "7777", "closed_date": "2025-05-05"}, {"last4": "8888"}]},
+            {"account": "sofi/bank", "owner": "shared", "statement_type": "sofi_bank"},
+            {"account": "sofi/bank-savings", "owner": "shared", "savings_of": "sofi/bank"},
+        ],
+    }
+    for _ in range(2):  # importing it again doesn't double anything
+        _import_file(db_file, tmp_path / "accounts.yaml", data)
+    out = tmp_path / "out"
+    for _ in range(2):
+        store._write_vault_yamls(conn, out)
+        assert yaml.safe_load((out / "accounts.yaml").read_text()) == data
+        with conn:
+            conn.execute("DELETE FROM accounts")
+            conn.execute("DELETE FROM people")
+        _import_file(db_file, out / "accounts.yaml", data)

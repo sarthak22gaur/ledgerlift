@@ -55,7 +55,7 @@ Files that need an answer are listed and left out; add them in the app to answer
 
 ```bash
 ledgerlift scan
-ledgerlift scan --institution chase --account checking --year 2023
+ledgerlift scan --account chase/checking --year 2023
 ```
 
 ### parse — Parse statements into structured data
@@ -65,7 +65,7 @@ ledgerlift scan --institution chase --account checking --year 2023
 ledgerlift parse
 
 # Filter by institution, account, or year
-ledgerlift parse --institution chase --account credit --year 2025
+ledgerlift parse --account chase/credit --year 2025
 ledgerlift parse --institution amex
 
 # Force reparse everything (even already-parsed files)
@@ -207,15 +207,21 @@ An installed copy uses the per-user data folder:
 
 In it, `ledger/` has the database and the statement files, `inbox/` is the drop folder, `removed/` has statements removed in the app, and `backups/` has the copies LedgerLift makes before it upgrades or replaces a ledger.
 
+### Ledgers from an older version
+
+LedgerLift doesn't open a ledger or a backup with an older schema than 5, and leaves it as it is. `scripts/convert_ledger.py` in the source converts one with schema 4, once. Close LedgerLift, then:
+
+```bash
+python scripts/convert_ledger.py --check --ledger LEDGER.sqlite --raw RAW_FOLDER --vault RULES_FOLDER
+```
+
+`--check` says what is in the way. `--try` converts a private copy and compares it with the original. `--apply` does that too, keeps a safety copy in the folder given with `--backups`, and converts the ledger. Leave out `--vault` if there are no YAML copies of your rules.
+
 ## Files that overlap
 
 Exports such as Amex CSVs often repeat days that an earlier one covers. Every purchase counts once, however many files it is in. When you remove one of those files, the purchases that are also in another one stay.
 
 PDF statements have fixed periods, so they are not compared purchase by purchase. If one covers the same days as a statement you already have, it is skipped unless you choose **Import anyway**. Moving a statement to such an account asks first. Statements of two different card numbers never overlap, even in the same account.
-
-Earlier versions didn't compare files. If your ledger has overlapping exports from then, the Statements page says so and lets you count each purchase once. It may ask you to read an old file again first.
-
-Earlier versions could also save dates with the wrong year in a file that crosses a new year. The Statements page names those files and has a button to read them again, and `ledgerlift run` does it by itself. Your own categories for these purchases are kept. The original file has to be there.
 
 ## How files are recognized
 
@@ -241,7 +247,7 @@ After parsing, the `enrich` step applies rules-based merchant normalization and 
 
 1. **Manual overrides** (highest priority) — match by transaction ID or description pattern. One for a single transaction goes before patterns, and your latest category for it before everything else
 2. **Merchant rules** — regex/contains/prefix/exact match on cleaned descriptions → sets `merchant_normalized` and optionally `category_normalized`
-3. **Category rules** — match on merchant, description, transaction type, direction, institution → sets `category_normalized`
+3. **Category rules** — match on merchant, description, transaction type, direction, institution, account → sets `category_normalized`
 4. **Fuzzy matching** — rapidfuzz token_set_ratio against known merchants
 5. **Heuristic fallback** — cleaned description used as merchant candidate with low confidence
 6. **Transfer detection** — cross-account transfer matching with `match_transfer_pairs()`
@@ -250,7 +256,28 @@ After parsing, the `enrich` step applies rules-based merchant normalization and 
 
 Rules and accounts live in the SQLite database (`data/state/ledgerlift.sqlite`), not in YAML files. The packaged `src/ledgerlift/resources/*.base.yaml` files are **seed data only** — they are read once at database initialization time and inserted into the rule tables with `source='base'`. Re-seeding is idempotent (INSERT OR IGNORE), so user edits survive re-runs.
 
-Accounts, with their names, numbers and opening and closing dates, are in the `accounts` and `account_numbers` tables. Edit them in the app under Statements → Accounts, or import a YAML file with `ledgerlift accounts import [PATH]`.
+Accounts, with their names, numbers and opening and closing dates, are in the `accounts` and `account_numbers` tables. Edit them in the app under Statements → Accounts, or import a YAML file with `ledgerlift accounts import [PATH]`:
+
+```yaml
+people:
+  - name: Me
+accounts:
+  - account: chase/credit          # the bank and the account's short name, which never changes
+    owner: Me                      # one of the people, or "shared"
+    statement_type: chase_credit
+    display_name: Everyday card
+    opened_date: "2019-01-05"
+    numbers:
+      - last4: "1111"
+        closed_date: "2025-02-28"
+      - last4: "2222"
+  - account: sofi/bank
+    statement_type: sofi_bank
+  - account: sofi/savings
+    savings_of: sofi/bank          # its rows are in the statements of this account
+```
+
+Only `account` is required. Category rules in YAML name an account the same way: `when: {account: chase/checking}`.
 
 The preferred way to add or edit merchant/category rules is the app, under Settings → Rules. **Import rules** there replaces the kinds of rules a file has, and shows what would change first. `ledgerlift rules import` with a single file adds to them, and skips the ones you already have. After editing them with SQL instead, run `ledgerlift enrich --force`.
 
@@ -289,7 +316,9 @@ Each canonical transaction contains:
 | `is_transfer_candidate` | Likely a transfer between accounts |
 | `transfer_pair_id` | Links matched transfer pairs across accounts |
 | `institution` | Source institution (chase, capitalone, amex, etc.) |
-| `account_name` | Account within the institution (`checking`, `credit`, or `credit-1234` for a second card) |
+| `account` | Bank and short name of the account, such as `chase/checking`, or `chase/credit-1234` for a second card |
+| `account_label` | Name of the account as the app shows it |
+| `person` | Who owns the account |
 
 ## Additive / Idempotent Behavior
 

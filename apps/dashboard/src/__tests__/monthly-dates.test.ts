@@ -12,22 +12,22 @@ describe("monthly dates and URL scope", () => {
   });
 
   it("replaces stale dates and retains valid non-date dimensions", () => {
-    const filters = { institutions: ["bank"], accounts: ["checking"], search: "coffee" };
+    const filters = { institutions: ["bank"], accounts: [3], search: "coffee" };
     const url = new URL(monthlyUrl("2025-02", { ...filters, startDate: "2020-01-01", endDate: "2020-01-31" }), "https://example.test");
     expect(url.searchParams.get("month")).toBe("2025-02");
     expect(url.searchParams.has("startDate")).toBe(false);
-    expect(url.searchParams.get("accounts")).toBe("checking");
+    expect(url.searchParams.get("accounts")).toBe("3");
   });
 
   it("drills categories into debit rows, representing NULL through the existing uncategorized filter", () => {
-    const filters = { institutions: ["bank"], accounts: ["checking"], categories: ["Old"], merchants: ["Store"], direction: "credit" as const, uncategorizedOnly: true, startDate: "1999-01-01" };
+    const filters = { institutions: ["bank"], accounts: [3], categories: ["Old"], merchants: ["Store"], direction: "credit" as const, uncategorizedOnly: true, startDate: "1999-01-01" };
     const category = new URL(monthlyTransactionUrl("2024-02", filters, { category: "Housing" }), "https://example.test").searchParams;
     expect(category.get("categories")).toBe("Housing");
     expect(category.get("direction")).toBe("debit");
     expect(category.has("uncategorizedOnly")).toBe(false);
     expect(category.get("endDate")).toBe("2024-02-29");
     expect(category.get("institutions")).toBe("bank");
-    expect(category.get("accounts")).toBe("checking");
+    expect(category.get("accounts")).toBe("3");
     expect(category.get("merchants")).toBe("Store");
     const uncategorized = new URL(monthlyTransactionUrl("2025-03", filters, { category: "Uncategorized" }), "https://example.test").searchParams;
     expect(uncategorized.has("categories")).toBe(false);

@@ -86,7 +86,7 @@ class CategoryWhen(_Entry):
     transaction_type: list[str] = None
     direction: Literal["debit", "credit"] = None
     institution: str = None
-    account_name: str = None
+    account_id: int = None
 
 
 class CategoryAssign(_Entry):
@@ -132,10 +132,9 @@ AccountNumber = Annotated[str, Field(pattern=r"^[0-9A-Za-z-]{1,8}$")]
 
 
 class AccountEntry(_Entry):
-    """An account as it should be from now on. Without `account`, a new one is added."""
+    """An account as it should be from now on. Without `id`, a new one is added."""
 
-    institution: Text = None
-    account: Text = None
+    id: int = None
     statement_type: str = None
     display_name: str = None
     numbers: list[AccountNumber] = []
@@ -146,10 +145,8 @@ class AccountEntry(_Entry):
     def _names_an_account_or_a_type(self) -> AccountEntry:
         if self.statement_type is not None and self.statement_type not in STATEMENT_TYPES:
             raise ValueError("LedgerLift doesn't know this kind of statement")
-        if self.account is None and self.statement_type is None:
+        if self.id is None and self.statement_type is None:
             raise ValueError("Choose the bank and kind of account")
-        if self.account is not None and self.institution is None:
-            raise ValueError("institution is missing")
         return self
 
 
@@ -263,7 +260,7 @@ def list_category_rules(conn: sqlite3.Connection) -> list[Row]:
     rows = conn.execute(
         f"""
         SELECT rule_id, id, priority, when_merchant_normalized, when_description_regex,
-               when_transaction_type, when_direction, when_institution, when_account_name,
+               when_transaction_type, when_direction, when_institution, when_account_id,
                assign_category, assign_subcategory, assign_confidence, source
         FROM category_rules
         ORDER BY {RULE_ORDER}
@@ -280,7 +277,7 @@ def list_category_rules(conn: sqlite3.Connection) -> list[Row]:
                 "transaction_type": _json_list(row["when_transaction_type"]),
                 "direction": row["when_direction"],
                 "institution": row["when_institution"],
-                "account_name": row["when_account_name"],
+                "account_id": row["when_account_id"],
             }),
             "assign": _present({
                 "category": row["assign_category"],
@@ -296,6 +293,8 @@ def list_category_rules(conn: sqlite3.Connection) -> list[Row]:
 def save_category_rule(conn: sqlite3.Connection, entry: CategoryRuleEntry) -> list[Row]:
     """Update the user rule named by rule_id, or add a new one without it."""
     when, assign = entry.when, entry.assign
+    if when.account_id is not None and accounts.find_account(conn, when.account_id) is None:
+        raise NotPossible("The account of this rule is no longer in your ledger.")
     values = (
         entry.id,
         entry.priority,
@@ -304,7 +303,7 @@ def save_category_rule(conn: sqlite3.Connection, entry: CategoryRuleEntry) -> li
         _to_json(when.transaction_type),
         when.direction,
         when.institution,
-        when.account_name,
+        when.account_id,
         assign.category,
         assign.subcategory,
         assign.confidence,
@@ -314,7 +313,7 @@ def save_category_rule(conn: sqlite3.Connection, entry: CategoryRuleEntry) -> li
             conn,
             "INSERT INTO category_rules (id, priority, when_merchant_normalized, "
             "when_description_regex, when_transaction_type, when_direction, when_institution, "
-            "when_account_name, assign_category, assign_subcategory, assign_confidence, source) "
+            "when_account_id, assign_category, assign_subcategory, assign_confidence, source) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user')",
             values,
         )
@@ -323,7 +322,7 @@ def save_category_rule(conn: sqlite3.Connection, entry: CategoryRuleEntry) -> li
             conn,
             "UPDATE category_rules SET id = ?, priority = ?, when_merchant_normalized = ?, "
             "when_description_regex = ?, when_transaction_type = ?, when_direction = ?, "
-            "when_institution = ?, when_account_name = ?, assign_category = ?, "
+            "when_institution = ?, when_account_id = ?, assign_category = ?, "
             "assign_subcategory = ?, assign_confidence = ? WHERE rule_id = ? AND source = 'user'",
             (*values, entry.rule_id),
         )
@@ -424,25 +423,18 @@ def delete_category_override(conn: sqlite3.Connection, override_id: str) -> list
 
 
 def list_accounts(conn: sqlite3.Connection) -> list[Row]:
-    files = {
-        (row[0], row[1]): row[2]
-        for row in conn.execute(
-            "SELECT institution, account_name, COUNT(*) FROM source_files GROUP BY institution, account_name"
-        )
-    }
+    files = dict(conn.execute("SELECT account_id, COUNT(*) FROM source_files GROUP BY account_id").fetchall())
     return [
         {
+            **account.describe(),
             **_present({
                 "statement_type": account.statement_type,
                 "display_name": account.display_name,
                 "opened_date": account.opened_date,
                 "closed_date": account.closed_date,
             }),
-            "id": account.id,
-            "institution": account.institution,
-            "account": account.name,
             "numbers": list(account.numbers),
-            "statements": files.get(account.key, 0),
+            "statements": files.get(account.id, 0),
         }
         for account in accounts.list_accounts(conn)
     ]
@@ -451,31 +443,38 @@ def list_accounts(conn: sqlite3.Connection) -> list[Row]:
 def save_account(conn: sqlite3.Connection, entry: AccountEntry) -> list[Row]:
     numbers = tuple(dict.fromkeys(entry.numbers))
     with conn:
-        institution, name = entry.institution, entry.account
-        if name is None:
-            created = accounts.create_account(conn, entry.statement_type, entry.display_name, numbers)
-            institution, name = created.key
-        known = accounts.find_account(conn, institution, name)
-        if known and entry.statement_type and known.statement_type not in (None, entry.statement_type):
-            raise NotPossible("The kind of an account can't be changed. Add another account instead.")
-        accounts.save_account(conn, accounts.Account(
-            institution, name, entry.statement_type,
-            (entry.display_name or "").strip() or (known.display_name if entry.account is None else None),
+        if entry.id is None:
+            account = accounts.create_account(
+                conn, accounts.first_person(conn), entry.statement_type, entry.display_name, numbers
+            )
+        else:
+            account = accounts.find_account(conn, entry.id)
+            if account is None:
+                raise NotPossible("This account is no longer in your ledger.")
+            if entry.statement_type not in (None, account.statement_type):
+                raise NotPossible("The kind of an account can't be changed. Add another account instead.")
+        accounts.save_details(
+            conn, account.id,
+            (entry.display_name or "").strip() or (account.display_name if entry.id is None else None),
             entry.opened_date, entry.closed_date, numbers,
-        ))
+        )
         mark_rules_changed(conn)
     return list_accounts(conn)
 
 
-def delete_account(conn: sqlite3.Connection, institution: str, account: str) -> list[Row]:
-    in_use = conn.execute(
-        "SELECT 1 FROM source_files WHERE institution = :i AND account_name = :a UNION ALL "
-        "SELECT 1 FROM transactions WHERE institution = :i AND account_name = :a LIMIT 1",
-        {"i": institution, "a": account},
-    ).fetchone()
-    if in_use:
+def delete_account(conn: sqlite3.Connection, account_id: int) -> list[Row]:
+    """Delete an account without statements, together with its savings part."""
+    def used_by(rows: str) -> bool:
+        both = "(SELECT id FROM accounts WHERE ? IN (id, savings_of))"
+        return conn.execute(f"SELECT 1 FROM {rows} IN {both} LIMIT 1", (account_id,)).fetchone() is not None
+
+    if used_by("source_files WHERE account_id") or used_by("transactions WHERE account_id"):
         raise NotPossible("This account has statements. Move them to another account or remove them first.")
-    _change(conn, "DELETE FROM accounts WHERE institution = ? AND account_name = ?", (institution, account))
+    if used_by("category_rules WHERE when_account_id"):
+        raise NotPossible("A category rule is only for this account. Change or delete that rule first.")
+    with conn:
+        accounts.delete_unused(conn, account_id)
+        mark_rules_changed(conn)
     return list_accounts(conn)
 
 

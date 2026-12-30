@@ -47,7 +47,7 @@ async function render(element: React.ReactNode) {
 describe("sections", () => {
   it.each([
     ["/", "Home", "Home"], ["/monthly/", "Spending", "Month"], ["/calendar", "Spending", "Calendar"],
-    ["/statements/overlaps/", "Statements", "Statements"], ["/accounts/", "Statements", "Accounts"],
+    ["/statements/", "Statements", "Statements"], ["/accounts/", "Statements", "Accounts"],
     ["/review/unresolved/", "Review", "Uncategorized"], ["/rules/", "Settings", "Rules"],
     ["/settings/", "Settings", "Data"], ["/settings/backup/", "Settings", "Backup"],
   ])("%s belongs to %s, %s", (path, section, page) => {

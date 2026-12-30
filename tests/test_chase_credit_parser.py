@@ -65,8 +65,6 @@ class TestChaseCreditParser:
         mock_extract.return_value = [sample_chase_cc_text]
         result = self.parser.parse(Path("/fake/stmt.pdf"), "hash123")
 
-        assert result.metadata.institution == "chase"
-        assert result.metadata.account_name == "credit"
         assert result.metadata.account_type == "credit"
         assert len(result.raw_transactions) == 10  # 1 payment + 8 purchases + 1 fee
 
@@ -137,11 +135,12 @@ class TestChaseCreditParser:
     def test_normalization_end_to_end(
         self, mock_extract: object, sample_chase_cc_text: str
     ) -> None:
-        from ledgerlift.normalize import normalize_statement
+        from ledgerlift.accounts import Account
+        from ledgerlift.normalize import normalize_rows
 
         mock_extract.return_value = [sample_chase_cc_text]
         result = self.parser.parse(Path("/fake/stmt.pdf"), "hash123")
-        normalized = normalize_statement(result)
+        normalized = normalize_rows(result, Account(1, 1, "chase", "credit"))
 
         assert len(normalized) == 10
 

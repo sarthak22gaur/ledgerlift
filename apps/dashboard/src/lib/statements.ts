@@ -1,3 +1,4 @@
+import type { NamedAccount } from "@/server/data/types";
 import { formatCurrency } from "./currency";
 import { filtersToSearchParams } from "./filters";
 
@@ -20,8 +21,6 @@ export type Question = {
 };
 
 export type Answers = Record<string, string>;
-
-export type NamedAccount = { institution: string; account: string; name: string | null };
 
 export type ImportState =
   | "checking" | "ready" | "needs_answer" | "needs_account" | "duplicate" | "overlap"
@@ -52,32 +51,20 @@ export type ImportItem = {
 export type Statement = {
   file_hash: string;
   relative_path: string;
-  institution: string;
-  account_name: string;
+  account: NamedAccount;
   parse_error: string | null;
   statement_id: string | null;
   statement_start_date: string | null;
   statement_end_date: string | null;
   transaction_count: number;
   balance_check: BalanceCheck | null;
-  wrong_dates: boolean; // some can have a wrong year, which reading it again corrects
 };
 
 /** Which months of an account have a statement. Months are given as "2025-11". */
 export type Coverage = {
-  institution: string;
-  account_name: string;
+  account: NamedAccount;
   covered_months: string[];
   missing_months: string[]; // only finished ones
-};
-
-export type Repeats = {
-  institution: string;
-  account: string;
-  files: number;
-  repeated: Purchase[];
-  questions: Question[];
-  unlinked: { id: string; name: string }[]; // files to read again before they can be compared
 };
 
 export function count(n: number, noun: string): string {
@@ -117,7 +104,7 @@ export function progressText(items: ImportItem[], importing: boolean, reading: s
 /** The transactions of an account in a file's period. */
 export function transactionsUrl(account: NamedAccount, period?: ImportItem["period"]): string {
   return `/transactions?${filtersToSearchParams({
-    accounts: [`${account.institution}/${account.account}`],
+    accounts: [account.id],
     ...(period?.start ? { startDate: period.start, endDate: period.end } : {}),
   })}`;
 }

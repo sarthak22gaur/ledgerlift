@@ -21,8 +21,8 @@ from typing import Any
 from ledgerlift import store
 from ledgerlift.accounts import (
     create_account,
-    ensure_account,
     find_account,
+    first_person,
     learn_numbers,
     suggest_display_name,
 )
@@ -66,7 +66,7 @@ class Item:
     waiting: bool = True  # in the inbox. False for a saved file that is read again
     state: str = CHECKING
     detected: Detected | None = None
-    account: tuple[str, str] | None = None  # chosen by the user
+    account: int | None = None  # chosen by the user
     answers: dict[str, str] = field(default_factory=dict)
     import_anyway: bool = False
     changed: bool = False  # the result did, since the user looked at it
@@ -77,7 +77,7 @@ class Item:
     def describe(self) -> dict[str, Any]:
         return {
             "id": self.id, "name": self.name, "state": self.state, "changed": self.changed, "alone": self.alone,
-            **self.details,
+            **{key: value for key, value in self.details.items() if key != "slug"},
         }
 
     @property
@@ -87,8 +87,8 @@ class Item:
 
 def _promise(details: dict[str, Any]) -> tuple:
     """The part of a preview that the import has to keep to."""
-    account = details.get("account") or {}
-    return account.get("institution"), account.get("account"), details.get("counts")
+    # An account that is added by the import has no lasting ID yet, but its short name is known.
+    return details.get("slug"), (details.get("account") or {}).get("name"), details.get("counts")
 
 
 # --- File names -----------------------------------------------------------------
@@ -330,7 +330,7 @@ class Inbox:
         if known is not None and known["parse_status"] == "parsed" and saved is not None:
             return DUPLICATE, {
                 "added_on": saved["imported_at"][:10],
-                "account": self._describe_account(conn, known["institution"], known["account_name"]),
+                "account": find_account(conn, known["account_id"]).describe(),
             }
         detected = item.detected
         if not detected.reads:
@@ -346,9 +346,7 @@ class Inbox:
                 "start": meta.statement_start_date.isoformat() if meta.statement_start_date else None,
                 "end": meta.statement_end_date.isoformat(),
             },
-            "accounts": [
-                {"institution": a.institution, "account": a.name, "name": a.display_name} for a in possible
-            ],
+            "accounts": [account.describe() for account in possible],
             "new_accounts": [
                 {
                     "statement_type": kind,
@@ -358,44 +356,42 @@ class Inbox:
                 for kind in detected.reads
             ],
             "numbers": list(detected.numbers),
-            "transactions": len(any_read.transactions),
+            "transactions": len(any_read.parsed.raw_transactions),
         }
         if saved is not None:
-            ensure_account(conn, known["institution"], known["account_name"])
-            account = find_account(conn, known["institution"], known["account_name"])
+            account = find_account(conn, known["account_id"])
         elif item.account is not None:
-            account = find_account(conn, *item.account)
+            account = find_account(conn, item.account)
         elif account is None and known is not None:
-            account = find_account(conn, known["institution"], known["account_name"])
+            account = find_account(conn, known["account_id"])
         is_new = account is None and not possible
         if account is None and (possible or len(detected.reads) > 1):
             return NEEDS_ACCOUNT, details
         if is_new:
             [kind] = detected.reads
-            account = create_account(conn, kind, None, detected.numbers)
+            account = create_account(conn, first_person(conn), kind, None, detected.numbers)
         kind = account.statement_type
         if kind not in detected.reads:
             return NEEDS_ACCOUNT, details
 
-        read = detected.reads[kind].for_account(account.name)
-        details["account"] = self._describe_account(conn, *account.key) | {"is_new": is_new}
+        read = detected.reads[kind]
+        details["account"], details["slug"] = account.describe() | {"is_new": is_new}, account.slug
         details["balance"] = balance_check(read.parsed)
         if saved is None and not is_export(item.name) and not item.import_anyway:
-            if is_covered(conn, item.id, *account.key, covered_by(read, detected.numbers)):
+            if is_covered(conn, item.id, account.id, covered_by(read, detected.numbers)):
                 return OVERLAP, details
 
-        ensure_account(conn, *account.key, kind)
-        details["new_numbers"] = [] if is_new else learn_numbers(conn, *account.key, detected.numbers)
+        details["new_numbers"] = [] if is_new else learn_numbers(conn, account.id, detected.numbers)
         year = meta.statement_end_date.year
-        relative_path = relative_path or "/".join((*account.key, str(year), item.name))
+        relative_path = relative_path or f"{account.slug}/{year}/{item.name}"
         conn.execute(
-            "INSERT INTO source_files (file_hash, relative_path, institution, account_name) VALUES (?, ?, ?, ?) "
+            "INSERT INTO source_files (file_hash, relative_path, account_id) VALUES (?, ?, ?) "
             "ON CONFLICT(file_hash) DO UPDATE SET relative_path = excluded.relative_path, "
-            "institution = excluded.institution, account_name = excluded.account_name",
-            (item.id, relative_path, *account.key),
+            "account_id = excluded.account_id",
+            (item.id, relative_path, account.id),
         )
         try:
-            result = save_statement(conn, item.id, read.parsed, read.transactions, _now_iso(), item.answers)
+            result = save_statement(conn, item.id, read.parsed, account, _now_iso(), item.answers)
         except NeedsAnswers as exc:
             conn.execute("ROLLBACK TO file")
             return NEEDS_ANSWER, {**details, "questions": [describe_question(q) for q in exc.questions]}
@@ -403,7 +399,7 @@ class Inbox:
             conn.execute("ROLLBACK TO file")
             return UNREADABLE if saved is None else KEPT_PREVIOUS, {"message": str(exc)}
         details["counts"] = {
-            "total": len(read.transactions),
+            "total": len(read.parsed.raw_transactions),
             "new": result.new,
             "already": len(result.already),
             "missing": result.missing,
@@ -411,18 +407,13 @@ class Inbox:
         details["matched"] = [_describe_transaction(txn) for txn in result.already[:_LISTED_ROWS]]
         return READY, details
 
-    @staticmethod
-    def _describe_account(conn: sqlite3.Connection, institution: str, name: str) -> dict[str, Any]:
-        account = find_account(conn, institution, name)
-        return {"institution": institution, "account": name, "name": account.display_name if account else None}
-
     # --- Answers from the user ---
 
     def change(
         self,
         conn: sqlite3.Connection,
         item_id: str,
-        account: tuple[str, str] | None = None,
+        account: int | None = None,
         new_account: tuple[str, str | None] | None = None,
         answers: dict[str, str] | None = None,
         import_anyway: bool | None = None,
@@ -442,10 +433,12 @@ class Inbox:
                 for other in self._in_order():
                     if other is not item and other.details.get("account", {}).get("is_new"):
                         [other_kind] = other.detected.reads
-                        other.account = create_account(conn, other_kind, None, other.detected.numbers).key
-                account = create_account(conn, kind, name, item.detected.numbers).key
+                        other.account = create_account(
+                            conn, first_person(conn), other_kind, None, other.detected.numbers
+                        ).id
+                account = create_account(conn, first_person(conn), kind, name, item.detected.numbers).id
         if account is not None:
-            found = find_account(conn, *account)
+            found = find_account(conn, account)
             if found is None or item.detected is None or found.statement_type not in item.detected.reads:
                 raise NotPossible("This file doesn't belong to that kind of account.")
             item.account, item.answers, item.import_anyway = account, {}, False

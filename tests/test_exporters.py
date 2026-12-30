@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 
+from ledgerlift.accounts import Account
 from ledgerlift.exporters import deduplicate_transactions, sort_transactions
 from ledgerlift.models import CanonicalTransaction, Direction, TransactionType
 
@@ -22,8 +23,7 @@ def _make_txn(
         transaction_id=txn_id,
         source_file_hash=source_hash,
         source_file_path="/test/path.pdf",
-        institution="chase",
-        account_name="checking",
+        account_id=1,
         account_type="checking",
         transaction_date=txn_date,
         description_raw=description,
@@ -64,6 +64,6 @@ class TestSorting:
             _make_txn(txn_id="t2", txn_date=date(2023, 1, 20)),
             _make_txn(txn_id="t1", txn_date=date(2023, 1, 10)),
         ]
-        result = sort_transactions(txns)
+        result = sort_transactions(txns, {1: Account(1, 1, "chase", "checking")})
         assert result[0].transaction_date == date(2023, 1, 10)
         assert result[1].transaction_date == date(2023, 1, 20)

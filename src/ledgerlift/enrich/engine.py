@@ -44,7 +44,7 @@ class CategoryRule:
     transaction_type: list[str] | None = None
     direction: str | None = None
     institution: str | None = None
-    account_name: str | None = None
+    account_id: int | None = None
     compiled_desc: re.Pattern[str] | None = field(default=None, repr=False)
 
 
@@ -155,7 +155,7 @@ def _compile_category_rules(raw: list[dict]) -> list[CategoryRule]:
             transaction_type=when.get("transaction_type"),
             direction=when.get("direction"),
             institution=when.get("institution"),
-            account_name=when.get("account_name"),
+            account_id=when.get("account_id"),
             compiled_desc=compiled_desc,
         ))
 
@@ -251,7 +251,9 @@ class RuleEngine:
         _merchant_overrides_raw: list[dict] | None = None,
         _category_overrides_raw: list[dict] | None = None,
         _internal_counterparties: set[str] | None = None,
+        _institutions: dict[int, str] | None = None,
     ) -> None:
+        self.institutions = _institutions or {}  # by account ID
         self.merchant_rules: list[MerchantRule] = []
         self.category_rules: list[CategoryRule] = []
         self.merchant_overrides: list[Override] = []
@@ -351,6 +353,7 @@ class RuleEngine:
             _merchant_overrides_raw=raw_mo,
             _category_overrides_raw=raw_co,
             _internal_counterparties=ic_names,
+            _institutions=dict(conn.execute("SELECT id, institution FROM accounts").fetchall()),
         )
 
     def enrich(self, txn: CanonicalTransaction) -> CanonicalTransaction:
@@ -508,11 +511,11 @@ class RuleEngine:
                 return False
 
         if rule.institution:
-            if txn.institution != rule.institution:
+            if self.institutions.get(txn.account_id) != rule.institution:
                 return False
 
-        if rule.account_name:
-            if txn.account_name != rule.account_name:
+        if rule.account_id is not None:
+            if txn.account_id != rule.account_id:
                 return False
 
         return True

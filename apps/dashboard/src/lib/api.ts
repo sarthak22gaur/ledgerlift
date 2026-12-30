@@ -1,5 +1,5 @@
 import useSWR, { mutate, type SWRConfiguration } from "swr";
-import { formatAccount } from "./display-names";
+import type { NamedAccount } from "@/server/data/types";
 import type { ReviewCounts } from "./navigation";
 
 export const NOT_RUNNING = "LedgerLift isn't running. Open Terminal and run `ledgerlift`.";
@@ -118,13 +118,6 @@ export function useReviewCounts(): ReviewCounts | undefined {
 export type FilterOptions = {
   institutions: string[];
   categories: string[];
-  accounts: string[]; // institution/account
-  accountNames?: Record<string, string>; // what people called them
+  accounts: NamedAccount[]; // those with transactions
   merchants: string[];
 };
-
-/** Returns a function that says what to call an account, given as institution/account. */
-export function useAccountLabels(): (account: string) => string {
-  const names = useApi<FilterOptions>("/api/filter-options").data?.accountNames;
-  return (account) => names?.[account] ?? formatAccount(account);
-}

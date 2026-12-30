@@ -5,13 +5,14 @@ from __future__ import annotations
 import itertools
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
 
+from ledgerlift.accounts import account_of_folder
 from ledgerlift.demo import (
     AMEX_CARD,
     CASH,
@@ -22,6 +23,7 @@ from ledgerlift.demo import (
     build_ledger,
     household,
 )
+from ledgerlift.migrations import create_schema
 
 TODAY = "2025-03-15"
 
@@ -48,8 +50,8 @@ FILTERS: list[dict[str, Any]] = [
     {"startDate": "2025-02-14", "endDate": "2025-02-14"},
     {"institutions": ["chase"]},
     {"institutions": ["amex", "wealthfront"]},
-    {"accounts": ["credit"]},
-    {"institutions": ["chase"], "accounts": ["credit", "cash"]},
+    {"accounts": [2, 3]},
+    {"institutions": ["chase"], "accounts": [2, 3, 4]},
     {"categories": ["Groceries"]},
     {"categories": ["Reimbursement", "Transfers", "Credit Card Payment"]},
     {"merchants": ["Costco", "Blue Door Cafe"]},
@@ -76,7 +78,7 @@ KEY_FILTERS = [FILTERS[i] for i in (0, 3, 5, 12, 26)]
 
 TRANSACTION_SORTS = (
     "transaction_date", "posted_date", "amount", "description_normalized", "merchant_normalized",
-    "category_normalized", "institution", "account_name", "amount; DROP TABLE transactions",
+    "category_normalized", "institution", "account", "amount; DROP TABLE transactions",
 )
 MERCHANT_SORTS = ("merchant", "amount", "count", "category", "nonsense")
 METRICS = ("expenses", "net")
@@ -135,8 +137,20 @@ def _day(month: int, day: int, year: int = 2025) -> date:
     return date(year, month, day)
 
 
+# The filters above name accounts by ID, so these get the same ones in every ledger.
+ACCOUNT_IDS = {CHECKING: 1, CHASE_CARD: 2, AMEX_CARD: 3, CASH: 4}
+
+
+def _build(db: Path, entries: Iterable[Entry]) -> None:
+    with closing(sqlite3.connect(db)) as conn, conn:
+        create_schema(conn)
+        for account, account_id in ACCOUNT_IDS.items():
+            assert account_of_folder(conn, account.institution, account.name).id == account_id
+    build_ledger(db, entries)
+
+
 def _ledger(*entries: Entry) -> Callable[[Path], None]:
-    return lambda db: build_ledger(db, entries)
+    return lambda db: _build(db, entries)
 
 
 def _groceries(account: Account, day: date, amount: float, **extra: Any) -> Entry:
@@ -148,7 +162,7 @@ def _groceries(account: Account, day: date, amount: float, **extra: Any) -> Entr
 
 def _month_so_far(db: Path) -> None:
     """Only the first days of one month are imported."""
-    build_ledger(db, [e for e in household(date(2025, 2, 1), 1) if e.day.day <= 17])
+    _build(db, [e for e in household(date(2025, 2, 1), 1) if e.day.day <= 17])
 
 
 REIMBURSEMENTS = _ledger(
@@ -246,7 +260,7 @@ TIES = _ledger(
 
 
 def _build_rules(db: Path) -> None:
-    build_ledger(db, household(date(2025, 1, 1), 2))
+    _build(db, household(date(2025, 1, 1), 2))
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.executemany(
             "INSERT INTO merchant_rules (id, priority, match_type, match_pattern, canonical_merchant, "
@@ -260,10 +274,10 @@ def _build_rules(db: Path) -> None:
         )
         conn.executemany(
             "INSERT INTO category_rules (id, priority, when_merchant_normalized, when_description_regex, "
-            "when_transaction_type, when_direction, when_institution, when_account_name, assign_category, "
+            "when_transaction_type, when_direction, when_institution, when_account_id, assign_category, "
             "assign_subcategory, assign_confidence, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
-                ("list", 50, '["Costco", "Target"]', None, '["purchase"]', "debit", "amex", "credit",
+                ("list", 50, '["Costco", "Target"]', None, '["purchase"]', "debit", "amex", ACCOUNT_IDS[AMEX_CARD],
                  "Groceries", "Bulk", 0.85, "base"),
                 ("not-a-list", 50, "Costco", "gas", '"purchase"', None, None, None, "Gas", None, None, "base"),
                 ("plain", 60, None, "(?i)rent", None, None, None, None, "Housing", None, 1, "user"),
@@ -332,7 +346,7 @@ _CHANGES: list[tuple[str, list[Any], list[str]]] = [
             _CATEGORY,
             {**_CATEGORY, "when": {}},
             {**_CATEGORY, "rule_id": 3, "when": {
-                "description_regex": "rent", "institution": "chase", "account_name": "checking"}},
+                "description_regex": "rent", "institution": "chase", "account_id": 1}},
             {**_CATEGORY, "assign": {"category": "Dining", "subcategory": "Bar", "confidence": 0.25}},
             *[_without(_CATEGORY, key) for key in _CATEGORY],
             {**_CATEGORY, "assign": {"category": ""}}, {**_CATEGORY, "assign": {}},
@@ -402,7 +416,7 @@ def rule_calls() -> list[Call]:
 
 # Overrides that were saved but not applied yet hide a transaction from review.
 def _build_review(db: Path) -> None:
-    build_ledger(db, household(date(2025, 1, 1), 2))
+    _build(db, household(date(2025, 1, 1), 2))
     with closing(sqlite3.connect(db)) as conn, conn:
         exact = conn.execute(
             "SELECT transaction_id FROM transactions WHERE merchant_normalized = 'Costco' "
@@ -465,7 +479,7 @@ EDGE_CASES = (
 
 
 def _build_edge_cases(db: Path) -> None:
-    build_ledger(db, EDGE_CASES)
+    _build(db, EDGE_CASES)
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.executemany(
             "INSERT INTO category_overrides (id, pattern, category) VALUES (?, ?, 'Groceries')",
@@ -493,7 +507,7 @@ def edge_case_calls() -> list[Call]:
 
 QUERY_STRINGS = [
     "", "startDate=2025-01-01&endDate=2025-02-01", "institutions=chase,amex", "institutions=,chase,,",
-    "institutions=,", "institutions=", "accounts=credit&categories=Food%20%26%20Drink,Fees",
+    "institutions=,", "institutions=", "accounts=2,3&categories=Food%20%26%20Drink,Fees",
     "merchants=Joe%27s+Diner,Caf%C3%A9", "direction=debit", "direction=DEBIT", "direction=up&search=x",
     "minAmount=10&maxAmount=20.5", "minAmount=0", "minAmount=-1", "minAmount=abc&institutions=chase",
     "minAmount=1e2", "minAmount=.5", "minAmount=5.", "minAmount=%205%20", "minAmount=%20", "minAmount=Infinity",
@@ -513,7 +527,7 @@ SCENARIOS: dict[str, Scenario] = {
     "empty": Scenario(_ledger(), _empty_calls),
     "one_month": Scenario(_month_so_far, lambda: read_calls(MONTHS)),
     "multi_year": Scenario(
-        lambda db: build_ledger(db, household(date(2023, 12, 1), 15)), lambda: read_calls(MONTHS)
+        lambda db: _build(db, household(date(2023, 12, 1), 15)), lambda: read_calls(MONTHS)
     ),
     "reimbursements": Scenario(REIMBURSEMENTS, lambda: read_calls(MONTHS)),
     "transfers": Scenario(TRANSFERS, lambda: read_calls(MONTHS)),

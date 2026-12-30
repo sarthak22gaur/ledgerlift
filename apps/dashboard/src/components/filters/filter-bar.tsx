@@ -1,6 +1,6 @@
 "use client";
 
-import { formatInstitution } from "@/lib/display-names";
+import { accountName, formatInstitution } from "@/lib/display-names";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { format, parse } from "date-fns";
@@ -16,8 +16,8 @@ import {
   SelectItem,
   SelectValue,
 } from "@/components/ui/select";
-import { useAccountLabels } from "@/lib/api";
 import { getActiveFilterCount, parseFilters } from "@/lib/filters";
+import type { NamedAccount } from "@/server/data/types";
 
 type FilterInputProps = Omit<React.ComponentProps<typeof Input>, "value" | "defaultValue"> & {
   value: string;
@@ -41,7 +41,7 @@ function FilterInput({ value, onApply, ...props }: FilterInputProps) {
 
 type FilterBarProps = {
   institutions?: string[];
-  accounts?: string[];
+  accounts?: NamedAccount[];
   categories?: string[];
 };
 
@@ -56,8 +56,7 @@ export default function FilterBar({
   const [, startTransition] = useTransition();
 
   const filters = parseFilters(searchParams);
-  const account = filters.accounts?.[0] ?? "";
-  const accountLabel = useAccountLabels();
+  const account = String(filters.accounts?.[0] ?? "");
   const activeCount = getActiveFilterCount(filters);
 
   const updateParam = useCallback(
@@ -141,11 +140,11 @@ export default function FilterBar({
 
       <Select value={account} onValueChange={(v) => updateParam("accounts", v)}>
         <SelectTrigger aria-label="Account" className="h-9 flex-1 lg:flex-none lg:w-auto text-sm">
-          <SelectValue>{(v: string) => (v ? accountLabel(v) : <span className="text-muted-foreground">Account</span>)}</SelectValue>
+          <SelectValue>{(v: string) => (v ? accountName(accounts, Number(v)) : <span className="text-muted-foreground">Account</span>)}</SelectValue>
         </SelectTrigger>
         <SelectContent alignItemWithTrigger={false} className="w-auto">
           <SelectItem value="">All accounts</SelectItem>
-          {[...new Set([...accounts, account])].filter(Boolean).map((a) => <SelectItem key={a} value={a}>{accountLabel(a)}</SelectItem>)}
+          {[...new Set([...accounts.map(({ id }) => String(id)), account])].filter(Boolean).map((a) => <SelectItem key={a} value={a}>{accountName(accounts, Number(a))}</SelectItem>)}
         </SelectContent>
       </Select>
 

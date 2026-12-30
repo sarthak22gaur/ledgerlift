@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatDate } from "@/lib/date";
-import { ApiError, postJson, refetchAll, useAccountLabels } from "@/lib/api";
+import { ApiError, postJson, refetchAll } from "@/lib/api";
 import { categoryChoiceId } from "@/lib/schemas";
 import type { CategorizationReviewRow } from "@/server/data/types";
 
@@ -22,7 +22,6 @@ function ReviewCard({ transaction: txn, categories, onSaved }: {
   onSaved: (id: string) => void;
 }) {
   const inputId = useId();
-  const accountLabel = useAccountLabels();
   const [editing, setEditing] = useState(false);
   const [category, setCategory] = useState(txn.category_normalized ?? "");
   const [subcategory, setSubcategory] = useState(txn.subcategory_normalized ?? "");
@@ -56,7 +55,7 @@ function ReviewCard({ transaction: txn, categories, onSaved }: {
     <article className="rounded-xl border bg-card p-4 sm:p-5" aria-label={`Review ${txn.merchant_normalized || "transaction"} on ${txn.transaction_date}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 basis-48">
-          <p className="text-xs text-muted-foreground">{formatDate(txn.transaction_date)} · {accountLabel(`${txn.institution}/${txn.account_name}`)}</p>
+          <p className="text-xs text-muted-foreground">{formatDate(txn.transaction_date)} · {txn.account.name}</p>
           <h3 className="mt-1 break-words font-semibold">{txn.merchant_normalized || txn.description_normalized || txn.description_raw}</h3>
         </div>
         <p className="whitespace-nowrap font-mono text-base font-semibold tabular-nums">

@@ -23,20 +23,20 @@ Preserve explicit overrides. One for a single transaction goes before text patte
 
 ## Accounts
 
-- `(institution, account_name)` identifies an account and never changes, because transaction IDs, rules and links depend on it. Show people `display_name`. A second account of the same kind gets a name such as `credit-1234`.
-- `statement_type` selects the parser and the balance check. Don't derive either from `account_name`.
-- For a file the ledger knows, the DB decides the account and statement ID. Its folder under `raw/` can be out of date after a move.
+- Use `account_id` everywhere. An account's `institution` and `short_name` never change, because transaction IDs are made from them (`normalize.py`). Show people `Account.label`. A second account of the same kind gets a short name such as `credit-1234`.
+- `create_account` needs the owner. The rows of a SoFi savings account come with the bank account's statements, and `savings_part` finds it through `savings_of`.
+- `statement_type` selects the parser and the balance check. Don't derive either from `short_name`.
+- `accounts.account_of_folder` is the only place that turns a folder under `raw/` into an account. For a file the ledger knows, the DB decides the account and statement ID. Its folder under `raw/` can be out of date after a move.
 
 ## Files that share transactions (`overlaps.py`, `linking.py`)
 
-- Each file keeps all its rows in `raw_transactions`. `raw_transactions.transaction_id` links a row to its transaction, and rows of overlapping CSVs can share one. Count a file's rows there, not through `transactions.source_file_hash`.
+- Each file has one statement and keeps all its rows in `raw_transactions`. `raw_transactions.transaction_id` links every row to its transaction, and rows of overlapping CSVs can share one. Count a file's rows there, not through `transactions.source_file_hash`.
 - `transactions.source_file_hash` and `statement_id` name the owner: the linked file with the latest end date. Before deleting or moving a file, hand over what others share. Deleting a `source_files` row cascades.
 - Matching never changes a transaction ID, so exact overrides keep working. An uncertain match becomes a question, and `NeedsAnswers` leaves the ledger as it was.
 - PDFs are never matched by row. One that covers more than a day of a saved statement is reported as an overlap, unless both have numbers and share none.
 - Two rows of one file are never the same purchase, and neither are two that the user called different (`different_transactions`). A reference counts from every file a transaction is in, not only from its owner.
-- Ledgers from before the comparison list the accounts to check in the `unchecked_accounts` meta value. A file whose rows aren't linked to transactions has to be read again before it is compared or moved.
-- A row's own year counts. Without one, `date_in_statement` picks the last year that doesn't put the row after the statement. An empty `statements.parser_version` marks a file saved with wrong years until it is read again, and comparisons use the right dates before that.
-- After changing `match` or `merge_repeats`, try many random histories against the true purchases, as `tests/test_overlaps.py` does with a few.
+- A row's own year counts. Without one, `date_in_statement` picks the last year that doesn't put the row after the statement.
+- After changing `match`, try many random histories against the true purchases, as `tests/test_overlaps.py` does with a few.
 - The preview runs the real import and undoes it. Keep one code path for both, or the counts shown before importing drift.
 
 ## Reconciliation (`reconciliation.py`)

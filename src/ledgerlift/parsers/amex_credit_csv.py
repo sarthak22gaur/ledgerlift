@@ -134,8 +134,6 @@ class AmexCreditCSVParser(BaseParser):
         end_date = max(dates) if dates else None
 
         return StatementMetadata(
-            institution="amex",
-            account_name="credit",
             account_type="credit",
             statement_start_date=start_date,
             statement_end_date=end_date,

@@ -265,8 +265,6 @@ class ChaseCheckingPDFParser(BaseParser):
                 total_withdrawals += abs(amount)
 
         return StatementMetadata(
-            institution="chase",
-            account_name="checking",
             account_type="checking",
             statement_start_date=start_date,
             statement_end_date=end_date,

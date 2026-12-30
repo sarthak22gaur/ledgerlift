@@ -209,8 +209,6 @@ class ChaseCreditPDFParser(BaseParser):
                 break
 
         return StatementMetadata(
-            institution="chase",
-            account_name="credit",
             account_type="credit",
             statement_start_date=start_date,
             statement_end_date=end_date,

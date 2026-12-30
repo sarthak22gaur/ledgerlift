@@ -14,7 +14,7 @@ class FilterParams(TypedDict, total=False):
     startDate: str
     endDate: str
     institutions: list[str]
-    accounts: list[str]
+    accounts: list[int]  # their IDs
     categories: list[str]
     merchants: list[str]
     direction: str
@@ -57,7 +57,12 @@ def parse_filters(query: Mapping[str, str]) -> FilterParams:
         if not value:
             continue
         if key in _LISTS:
-            filters[key] = [item for item in value.split(",") if item]
+            items = [item for item in value.split(",") if item]
+            if key == "accounts":
+                if not all(re.fullmatch(r"\d{1,15}", item, re.ASCII) for item in items):
+                    return {}
+                items = [int(item) for item in items]
+            filters[key] = items
         elif key in _FLAGS:
             if value in ("true", "1"):
                 filters[key] = True

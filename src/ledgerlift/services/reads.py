@@ -7,7 +7,7 @@ import sqlite3
 from datetime import date, datetime, timezone
 from typing import Any
 
-from ledgerlift.accounts import list_accounts
+from ledgerlift.accounts import accounts_by_id
 from ledgerlift.services import monthly, queries, rules
 from ledgerlift.services.categorization import detect_categorization_review
 from ledgerlift.services.filters import FilterParams, without_dates
@@ -19,6 +19,16 @@ PAGE_SIZE = 50
 
 def _rows(conn: sqlite3.Connection, query: queries.Query) -> list[Row]:
     return [dict(row) for row in conn.execute(*query)]
+
+
+def _named(conn: sqlite3.Connection, rows: list[Row]) -> list[Row]:
+    """Describe the account of each row, in place of its ID."""
+    known = {account_id: account.describe() for account_id, account in accounts_by_id(conn).items()}
+    return [{"account": known[row.pop("account_id")], **row} for row in rows]
+
+
+def _transactions(conn: sqlite3.Connection, query: queries.Query) -> list[Row]:
+    return _named(conn, _rows(conn, query))
 
 
 def _page(data: list[Row], total: int, page: int, page_size: int) -> Row:
@@ -62,26 +72,26 @@ def transactions(
     sort_by: str = "transaction_date",
     sort_dir: str = "desc",
 ) -> Row:
-    data = _rows(conn, queries.transactions(filters, page, page_size, sort_by, sort_dir))
+    data = _transactions(conn, queries.transactions(filters, page, page_size, sort_by, sort_dir))
     total = _rows(conn, queries.transactions_count(filters))[0]["total"]
     return _page(data, total, page, page_size)
 
 
 def transaction_by_id(conn: sqlite3.Connection, transaction_id: str) -> Row | None:
-    rows = _rows(conn, queries.transaction_by_id(transaction_id))
+    rows = _transactions(conn, queries.transaction_by_id(transaction_id))
     return rows[0] if rows else None
 
 
 def category_details(conn: sqlite3.Connection, category: str, filters: FilterParams) -> list[Row]:
-    return _rows(conn, queries.category_detail(category, filters))
+    return _transactions(conn, queries.category_detail(category, filters))
 
 
 def merchant_details(conn: sqlite3.Connection, merchant: str, filters: FilterParams) -> list[Row]:
-    return _rows(conn, queries.merchant_detail(merchant, filters))
+    return _transactions(conn, queries.merchant_detail(merchant, filters))
 
 
 def _paged(conn: sqlite3.Connection, query: queries.Query, page: int, page_size: int) -> Row:
-    rows = _rows(conn, query)
+    rows = _transactions(conn, query)
     start = (page - 1) * page_size
     return _page(rows[start : start + page_size], len(rows), page, page_size)
 
@@ -99,14 +109,18 @@ def transfer_candidates(
 
 
 def transfer_pairs(conn: sqlite3.Connection, filters: FilterParams) -> list[Row]:
-    return _rows(conn, queries.transfer_pairs(filters))
+    known = {account_id: account.describe() for account_id, account in accounts_by_id(conn).items()}
+    return [
+        {**row, "account1": known[row["account1"]], "account2": known[row["account2"]]}
+        for row in _rows(conn, queries.transfer_pairs(filters))
+    ]
 
 
 def categorization_review(
     conn: sqlite3.Connection, filters: FilterParams, page: int = 1, page_size: int = PAGE_SIZE
 ) -> Row:
     return detect_categorization_review(
-        _rows(conn, queries.categorization_review_candidates(filters)),
+        _transactions(conn, queries.categorization_review_candidates(filters)),
         _rows(conn, queries.categorization_review_baseline(filters)),
         [*rules.list_category_overrides(conn), *rules.list_merchant_overrides(conn)],
         page,
@@ -115,7 +129,7 @@ def categorization_review(
 
 
 def account_summary(conn: sqlite3.Connection, filters: FilterParams) -> list[Row]:
-    return _rows(conn, queries.account_summary(filters))
+    return _named(conn, _rows(conn, queries.account_summary(filters)))
 
 
 def calendar_year_series(conn: sqlite3.Connection, filters: FilterParams, metric: str) -> list[Row]:
@@ -205,10 +219,7 @@ def date_range(conn: sqlite3.Connection, today: date | None = None) -> Row:
 
 
 def filter_options(conn: sqlite3.Connection) -> dict[str, Any]:
-    """List what can be filtered by. An account's value is its institution and name.
-
-    `accountNames` has the names people gave their accounts.
-    """
+    """List what can be filtered by."""
     def distinct(column: str, extra: str = "") -> list[str]:
         return [
             row[0]
@@ -218,12 +229,11 @@ def filter_options(conn: sqlite3.Connection) -> dict[str, Any]:
             )
         ]
 
+    used = {row[0] for row in conn.execute("SELECT DISTINCT account_id FROM transactions")}
+    accounts = [account for account in accounts_by_id(conn).values() if account.id in used]
     return {
-        "institutions": distinct("institution"),
-        "accounts": distinct("institution || '/' || account_name"),
-        "accountNames": {
-            account.id: account.display_name for account in list_accounts(conn) if account.display_name
-        },
+        "institutions": sorted({account.institution for account in accounts}),
+        "accounts": [account.describe() for account in accounts],
         "categories": distinct("category_normalized", " AND category_normalized != 'Uncategorized'"),
         "merchants": distinct("merchant_normalized"),
     }

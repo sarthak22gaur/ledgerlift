@@ -84,8 +84,6 @@ class TestSoFiParser:
 
         result = self.parser.parse(Path("/fake/sofi.pdf"), "fakehash")
 
-        assert result.metadata.institution == "sofi"
-        assert result.metadata.account_name == "bank"
         assert result.metadata.statement_start_date == date(2025, 8, 1)
         assert result.metadata.statement_end_date == date(2025, 8, 31)
 

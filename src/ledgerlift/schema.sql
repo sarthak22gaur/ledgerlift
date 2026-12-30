@@ -7,11 +7,35 @@ CREATE TABLE IF NOT EXISTS pipeline_meta (
     value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS people (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,  -- never reused, so an old link can't mean someone else
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (trim(name) <> '')
+);
+
+-- How banks write a person's name, such as "SAM EXAMPLE" in a Zelle payment.
+CREATE TABLE IF NOT EXISTS person_statement_names (
+    person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    name      TEXT NOT NULL COLLATE NOCASE CHECK (trim(name) <> ''),
+    PRIMARY KEY (person_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id       INTEGER REFERENCES people(id),  -- null: shared by the household
+    institution    TEXT NOT NULL,
+    short_name     TEXT NOT NULL,  -- for folders, files and commands. Never changes
+    statement_type TEXT,
+    display_name   TEXT,
+    opened_date    TEXT,
+    closed_date    TEXT,
+    savings_of     INTEGER UNIQUE REFERENCES accounts(id),  -- the account whose statements include this one
+    UNIQUE (institution, short_name)
+);
+
 CREATE TABLE IF NOT EXISTS source_files (
     file_hash                   TEXT PRIMARY KEY,
     relative_path               TEXT NOT NULL,
-    institution                 TEXT NOT NULL,
-    account_name                TEXT NOT NULL,
+    account_id                  INTEGER NOT NULL REFERENCES accounts(id),
     parse_status                TEXT NOT NULL DEFAULT 'pending',
     parse_error                 TEXT,
     parsed_at                   TEXT,
@@ -26,8 +50,6 @@ CREATE TABLE IF NOT EXISTS source_files (
 CREATE TABLE IF NOT EXISTS statements (
     id                  TEXT PRIMARY KEY,
     source_file_hash    TEXT NOT NULL REFERENCES source_files(file_hash) ON DELETE CASCADE,
-    institution         TEXT NOT NULL,
-    account_name        TEXT NOT NULL,
     account_type        TEXT NOT NULL,
     statement_start_date TEXT,
     statement_end_date  TEXT,
@@ -67,8 +89,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     transaction_id                  TEXT PRIMARY KEY,
     source_file_hash                TEXT NOT NULL REFERENCES source_files(file_hash) ON DELETE CASCADE,
     statement_id                    TEXT REFERENCES statements(id) ON DELETE CASCADE,
-    institution                     TEXT NOT NULL,
-    account_name                    TEXT NOT NULL,
+    account_id                      INTEGER NOT NULL REFERENCES accounts(id),
     account_type                    TEXT NOT NULL,
     statement_start_date            TEXT,
     statement_end_date              TEXT,
@@ -105,8 +126,8 @@ CREATE INDEX IF NOT EXISTS idx_txn_source_file
 CREATE INDEX IF NOT EXISTS idx_txn_date
     ON transactions(transaction_date);
 
-CREATE INDEX IF NOT EXISTS idx_txn_institution_account
-    ON transactions(institution, account_name);
+CREATE INDEX IF NOT EXISTS idx_txn_account
+    ON transactions(account_id, transaction_date);
 
 CREATE INDEX IF NOT EXISTS idx_txn_category
     ON transactions(category_normalized);
@@ -141,7 +162,7 @@ CREATE TABLE IF NOT EXISTS category_rules (
     when_transaction_type   TEXT,
     when_direction          TEXT,
     when_institution        TEXT,
-    when_account_name       TEXT,
+    when_account_id         INTEGER REFERENCES accounts(id),
     assign_category         TEXT NOT NULL,
     assign_subcategory      TEXT,
     assign_confidence       REAL,
@@ -169,17 +190,6 @@ CREATE TABLE IF NOT EXISTS category_overrides (
     subcategory    TEXT
 );
 
-CREATE TABLE IF NOT EXISTS accounts (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    institution    TEXT NOT NULL,
-    account_name   TEXT NOT NULL,
-    statement_type TEXT,
-    display_name   TEXT,
-    opened_date    TEXT,
-    closed_date    TEXT,
-    UNIQUE(institution, account_name)
-);
-
 CREATE TABLE IF NOT EXISTS account_numbers (
     account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     last4       TEXT,  -- null for dates that were noted without a number
@@ -197,6 +207,15 @@ CREATE TABLE IF NOT EXISTS different_transactions (
 
 CREATE INDEX IF NOT EXISTS idx_different_second
     ON different_transactions(second_id);
+
+-- What the user said about two transactions that could be one transfer.
+CREATE TABLE IF NOT EXISTS transfer_answers (
+    first_id    TEXT NOT NULL REFERENCES transactions(transaction_id) ON DELETE CASCADE,
+    second_id   TEXT NOT NULL REFERENCES transactions(transaction_id) ON DELETE CASCADE,
+    is_transfer INTEGER NOT NULL CHECK (is_transfer IN (0, 1)),
+    PRIMARY KEY (first_id, second_id),
+    CHECK (first_id < second_id)
+);
 
 -- Files the user removed. They don't come back unless the user adds them again.
 CREATE TABLE IF NOT EXISTS removed_files (

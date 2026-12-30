@@ -21,14 +21,14 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from ledgerlift.accounts import Account, ensure_account, find_account, statement_type_of
+from ledgerlift.accounts import Account, find_account, savings_part, statement_type_of
 from ledgerlift.models import CanonicalTransaction, ParsedStatement
-from ledgerlift.normalize import normalize_rows, savings_account_name
+from ledgerlift.normalize import is_savings, normalize_rows
 from ledgerlift.overlaps import Purchase, Question, identifying, match
 from ledgerlift.parsers import STATEMENT_TYPES
 from ledgerlift.parsers.base import ParseError
 from ledgerlift.services.reconciliation import load_statement
-from ledgerlift.store import get_meta, mark_transfers_pending
+from ledgerlift.store import mark_transfers_pending
 from ledgerlift.utils.money import parse_amount
 
 FIRST, SECOND = "first", "second"
@@ -85,23 +85,29 @@ def _source_file(conn: sqlite3.Connection, file_hash: str) -> sqlite3.Row:
 
 
 def saved_statement(conn: sqlite3.Connection, file_hash: str) -> sqlite3.Row | None:
-    """The file's statement. If it has several, the one its transactions belong to."""
-    return conn.execute(
-        "SELECT s.* FROM statements s WHERE s.source_file_hash = ? ORDER BY "
-        "EXISTS (SELECT 1 FROM transactions t WHERE t.statement_id = s.id) DESC, s.rowid DESC LIMIT 1",
-        (file_hash,),
-    ).fetchone()
+    return conn.execute("SELECT * FROM statements WHERE source_file_hash = ?", (file_hash,)).fetchone()
+
+
+def normalize_for(conn: sqlite3.Connection, parsed: ParsedStatement, account: Account) -> list[CanonicalTransaction | None]:
+    """The rows of a statement as transactions of an account, and of its savings part if there are any."""
+    has_savings = account.institution == "sofi" and any(map(is_savings, parsed.raw_transactions))
+    savings = savings_part(conn, account) if has_savings else None
+    return normalize_rows(parsed, account, savings)
+
+
+def _saved_rows(conn: sqlite3.Connection, statement: sqlite3.Row) -> list[CanonicalTransaction | None]:
+    account = find_account(conn, _source_file(conn, statement["source_file_hash"])["account_id"])
+    return normalize_for(conn, load_statement(conn, statement), account)
 
 
 def _held_by(conn: sqlite3.Connection, file_hash: str) -> set[str]:
-    """The transactions a file has a row for, including those not linked to a row."""
+    """The transactions a file has a row for."""
     return {
         row[0]
         for row in conn.execute(
-            "SELECT transaction_id FROM transactions WHERE source_file_hash = ? UNION "
             "SELECT r.transaction_id FROM raw_transactions r JOIN statements s ON s.id = r.statement_id "
-            "WHERE s.source_file_hash = ? AND r.transaction_id IS NOT NULL",
-            (file_hash, file_hash),
+            "WHERE s.source_file_hash = ?",
+            (file_hash,),
         )
     }
 
@@ -112,18 +118,11 @@ def _shared(conn: sqlite3.Connection, file_hash: str) -> set[str]:
         row[0]
         for row in conn.execute(
             """
-            WITH held AS (
-                SELECT DISTINCT r.transaction_id AS id FROM raw_transactions r
-                JOIN statements s ON s.id = r.statement_id
-                WHERE s.source_file_hash = :file AND r.transaction_id IS NOT NULL
-                UNION SELECT transaction_id FROM transactions WHERE source_file_hash = :file
-            )
-            SELECT held.id FROM held WHERE EXISTS (
-                SELECT 1 FROM raw_transactions r JOIN statements s ON s.id = r.statement_id
-                WHERE r.transaction_id = held.id AND s.source_file_hash != :file
-            ) OR EXISTS (
-                SELECT 1 FROM transactions t
-                WHERE t.transaction_id = held.id AND t.source_file_hash != :file
+            SELECT DISTINCT own.transaction_id FROM raw_transactions own
+            JOIN statements s ON s.id = own.statement_id
+            WHERE s.source_file_hash = :file AND EXISTS (
+                SELECT 1 FROM raw_transactions r JOIN statements other ON other.id = r.statement_id
+                WHERE r.transaction_id = own.transaction_id AND other.source_file_hash != :file
             )
             """,
             {"file": file_hash},
@@ -154,12 +153,11 @@ def override_text(conn: sqlite3.Connection, transaction_id: str) -> str:
 
 
 def _purchase(
-    row: sqlite3.Row, periods: Iterable[tuple[date, date]], references: Iterable[str] = (), day: date | None = None
+    row: sqlite3.Row, periods: Iterable[tuple[date, date]], references: Iterable[str] = ()
 ) -> Purchase:
-    """`day` is for a transaction that was saved with a wrong date."""
     return Purchase(
         key=row["transaction_id"],
-        day=day or date.fromisoformat(row["transaction_date"]),
+        day=date.fromisoformat(row["transaction_date"]),
         direction=row["direction"],
         cents=_cents(row["amount"]),
         description=row["description_normalized"],
@@ -191,105 +189,44 @@ def _isnt_another_row(rows: list[Purchase]) -> Callable[[Purchase, Purchase], bo
 Exported = dict[str, tuple[Purchase, list[str]]]
 
 
-def _exported(conn: sqlite3.Connection, institution: str, account_name: str) -> Exported:
+def _exported(conn: sqlite3.Connection, account_id: int) -> Exported:
     """The account's transactions that came from exports, each with the files that have it.
 
     Files and transactions are in the order in which they were imported.
     """
-    account = (institution, account_name)
     exports = {
         row["source_file_hash"]: (_day(row["statement_start_date"]), _day(row["statement_end_date"]))
         for row in conn.execute(
             "SELECT s.* FROM statements s JOIN source_files f ON f.file_hash = s.source_file_hash "
-            "WHERE s.institution = ? AND s.account_name = ? AND LOWER(f.relative_path) LIKE '%.csv' "
-            "ORDER BY s.imported_at, s.rowid",
-            account,
+            "WHERE f.account_id = ? AND LOWER(f.relative_path) LIKE '%.csv' ORDER BY s.imported_at, s.rowid",
+            (account_id,),
         )
     }
     holders: dict[str, list[str]] = defaultdict(list)
     references: dict[str, set[str]] = defaultdict(set)
     for file in exports:
-        # Transactions without a link to their row come last.
         rows = dict(conn.execute(
             "SELECT r.transaction_id, r.reference_number FROM raw_transactions r "
             "JOIN statements s ON s.id = r.statement_id "
-            "WHERE s.source_file_hash = ? AND r.transaction_id IS NOT NULL ORDER BY r.id", (file,)
+            "WHERE s.source_file_hash = ? ORDER BY r.id", (file,)
         ).fetchall())
-        for transaction_id, reference in conn.execute(
-            "SELECT transaction_id, reference_number FROM transactions WHERE source_file_hash = ? ORDER BY rowid",
-            (file,),
-        ):
-            rows.setdefault(transaction_id, reference)
         for transaction_id, found in zip(rows, identifying(rows.values())):
             holders[transaction_id].append(file)
             references[transaction_id] |= found
     transactions = {
         row["transaction_id"]: row
-        for row in conn.execute("SELECT * FROM transactions WHERE institution = ? AND account_name = ?", account)
+        for row in conn.execute("SELECT * FROM transactions WHERE account_id = ?", (account_id,))
     }
-    days = _corrected_days(conn, institution, account_name)
     return {
         transaction_id: (
             _purchase(
                 transactions[transaction_id], [exports[file] for file in files if None not in exports[file]],
-                references[transaction_id], days.get((transaction_id, transactions[transaction_id]["source_file_hash"])),
+                references[transaction_id],
             ),
             files,
         )
         for transaction_id, files in holders.items()
         if transaction_id in transactions
-    }
-
-
-# The parser version of a statement that was saved with wrong dates, until it is read again.
-WRONG_DATES = ""
-
-
-def _corrected_days(conn: sqlite3.Connection, institution: str, account_name: str) -> dict[tuple[str, str], date]:
-    """The right dates of the rows in files saved with wrong ones, by transaction and file."""
-    days = {}
-    for statement in conn.execute(
-        "SELECT * FROM statements WHERE institution = ? AND account_name = ? AND parser_version = ?",
-        (institution, account_name, WRONG_DATES),
-    ).fetchall():
-        links = conn.execute(
-            "SELECT transaction_id FROM raw_transactions WHERE statement_id = ? ORDER BY id", (statement["id"],)
-        ).fetchall()
-        for link, txn in zip(links, normalize_rows(load_statement(conn, statement))):
-            if link[0] and txn is not None:
-                days[link[0], statement["source_file_hash"]] = txn.transaction_date
-    return days
-
-
-def _with_unknown_dates(conn: sqlite3.Connection, institution: str, account_name: str) -> dict[str, str]:
-    """The exports saved with wrong dates whose right ones can't be told, with their names."""
-    unlinked = _unlinked_exports(conn, institution, account_name)
-    wrong = {
-        row[0] for row in conn.execute("SELECT source_file_hash FROM statements WHERE parser_version = ?", (WRONG_DATES,))
-    } if unlinked else set()
-    return {file: name for file, name in unlinked.items() if file in wrong}
-
-
-def _unlinked_exports(conn: sqlite3.Connection, institution: str, account_name: str) -> dict[str, str]:
-    """The exports whose transactions aren't linked to their rows, with their names.
-
-    Nothing says that such a file has a transaction, once another file owns it.
-    """
-    return {
-        row[0]: row[1].split("/")[-1]
-        for row in conn.execute(
-            """
-            SELECT f.file_hash, f.relative_path FROM source_files f JOIN statements s ON s.source_file_hash = f.file_hash
-            WHERE s.institution = ? AND s.account_name = ? AND LOWER(f.relative_path) LIKE '%.csv' AND (
-                EXISTS (SELECT 1 FROM raw_transactions r WHERE r.statement_id = s.id AND r.transaction_id IS NULL)
-                OR EXISTS (SELECT 1 FROM transactions t WHERE t.source_file_hash = f.file_hash AND NOT EXISTS (
-                    SELECT 1 FROM raw_transactions r JOIN statements o ON o.id = r.statement_id
-                    WHERE r.transaction_id = t.transaction_id AND o.source_file_hash = f.file_hash
-                ))
-            ) ORDER BY s.statement_start_date, f.relative_path
-            """,
-            (institution, account_name),
-        )
     }
 
 
@@ -350,7 +287,7 @@ def _settle(
                     "SELECT id FROM raw_transactions WHERE statement_id = ? ORDER BY id", (statement_id,)
                 )
             ]
-            statements[statement_id] = row, dict(zip(raw_ids, normalize_rows(load_statement(conn, row))))
+            statements[statement_id] = row, dict(zip(raw_ids, _saved_rows(conn, row)))
         txn = statements[statement_id][1][raw_id]
         if txn is None:
             raise ParseError("A saved row can no longer be understood")
@@ -366,8 +303,6 @@ def _settle(
             (transaction_id,),
         ).fetchall()
         holder = current["source_file_hash"] if current else None
-        if holder not in (None, changed_file) and holder not in {link["source_file_hash"] for link in links}:
-            continue  # its file isn't linked to its rows, but it has this one
         if not links:
             conn.execute("DELETE FROM transactions WHERE transaction_id = ?", (transaction_id,))
             continue
@@ -401,51 +336,40 @@ def _unused_id(conn: sqlite3.Connection, wanted: str, taken: set[str], own: set[
 # --- Saving a file --------------------------------------------------------------
 
 
-def _look(account: str, day: str, direction: str, amount: Any, description: str) -> tuple:
-    return account, day, direction, _cents(amount), " ".join(description.casefold().split())
+def _look(account_id: int, day: str, direction: str, amount: Any, description: str) -> tuple:
+    return account_id, day, direction, _cents(amount), " ".join(description.casefold().split())
 
 
 def _look_of(txn: CanonicalTransaction) -> tuple:
     return _look(
-        txn.account_name, txn.transaction_date.isoformat(), txn.direction.value, txn.amount,
+        txn.account_id, txn.transaction_date.isoformat(), txn.direction.value, txn.amount,
         txn.description_normalized,
     )
 
 
 def _earlier_rows(conn: sqlite3.Connection, file_hash: str) -> list[tuple[tuple, str]]:
     """How the file's rows looked when it was last read, with their transactions."""
-    rows: list[tuple[tuple, str]] = []
-    linked = set()
     statement = saved_statement(conn, file_hash)
-    if statement is not None:
-        links = conn.execute(
-            "SELECT r.transaction_id, t.* FROM raw_transactions r "
-            "LEFT JOIN transactions t ON t.transaction_id = r.transaction_id "
-            "WHERE r.statement_id = ? ORDER BY r.id",
-            (statement["id"],),
-        ).fetchall()
-        for link, txn in zip(links, normalize_rows(load_statement(conn, statement))):
-            if link[0] is None or link["source_file_hash"] is None:
-                continue
-            linked.add(link[0])
-            # The row says more than its transaction, which can have a wrong date or another file's text.
-            if txn is not None:
-                rows.append((_look_of(txn), link[0]))
-            elif link["source_file_hash"] == file_hash:
-                rows.append((_look_of_saved(link), link[0]))
-    rows += [
-        (_look_of_saved(row), row["transaction_id"])
-        for row in conn.execute(
-            "SELECT * FROM transactions WHERE source_file_hash = ? ORDER BY rowid", (file_hash,)
-        )
-        if row["transaction_id"] not in linked
-    ]
+    if statement is None:
+        return []
+    rows: list[tuple[tuple, str]] = []
+    links = conn.execute(
+        "SELECT t.* FROM raw_transactions r JOIN transactions t ON t.transaction_id = r.transaction_id "
+        "WHERE r.statement_id = ? ORDER BY r.id",
+        (statement["id"],),
+    ).fetchall()
+    for link, txn in zip(links, _saved_rows(conn, statement), strict=True):
+        # The row says more than its transaction, which can have another file's text.
+        if txn is not None:
+            rows.append((_look_of(txn), link["transaction_id"]))
+        elif link["source_file_hash"] == file_hash:
+            rows.append((_look_of_saved(link), link["transaction_id"]))
     return rows
 
 
 def _look_of_saved(row: sqlite3.Row) -> tuple:
     return _look(
-        row["account_name"], row["transaction_date"], row["direction"], row["amount"],
+        row["account_id"], row["transaction_date"], row["direction"], row["amount"],
         row["description_normalized"],
     )
 
@@ -454,40 +378,28 @@ def save_statement(
     conn: sqlite3.Connection,
     file_hash: str,
     parsed: ParsedStatement,
-    transactions: list[CanonicalTransaction],
+    account: Account,
     now_iso: str,
     answers: Mapping[str, str] | None = None,
 ) -> Saved:
-    """Save a file that was read completely, replacing what it held before.
+    """Save a file that was read completely as one of an account, replacing what it held before.
 
-    `transactions` are the normalized rows of `parsed`, one for each. Raises NeedsAnswers or
-    ParseError when nothing can be saved yet.
+    Raises NeedsAnswers or ParseError when nothing can be saved yet.
     """
     meta = parsed.metadata
+    transactions = normalize_for(conn, parsed, account)
+    if None in transactions:
+        raise ParseError("Some transactions in this file couldn't be understood.")
     name = _source_file(conn, file_hash)["relative_path"]
     held, shared = _held_by(conn, file_hash), _shared(conn, file_hash)
 
     # Rows that didn't change keep their transactions, so nothing about them is asked again.
     earlier, current = defaultdict(list), defaultdict(list)
-    earlier_rows = _earlier_rows(conn, file_hash)
-    for look, transaction_id in earlier_rows:
+    for look, transaction_id in _earlier_rows(conn, file_hash):
         earlier[look].append(transaction_id)
     for index, txn in enumerate(transactions):
         current[_look_of(txn)].append(index)
     ids: dict[int, str] = {}
-    for look, indexes in current.items():
-        if len(earlier[look]) == len(indexes):
-            ids.update(zip(indexes, earlier[look]))
-    # Without links, a transaction saved with a wrong year is known by the rest, in the same order.
-    kept = set(ids.values())
-    earlier, current = defaultdict(list), defaultdict(list)
-    for (account_name, day, *rest), transaction_id in earlier_rows:
-        if transaction_id not in kept:
-            earlier[account_name, day[5:], *rest].append(transaction_id)
-    for index, txn in enumerate(transactions):
-        if index not in ids:
-            account_name, day, *rest = _look_of(txn)
-            current[account_name, day[5:], *rest].append(index)
     for look, indexes in current.items():
         if len(earlier[look]) == len(indexes):
             ids.update(zip(indexes, earlier[look]))
@@ -497,14 +409,10 @@ def save_statement(
         period = (meta.statement_start_date, meta.statement_end_date)
         rows = _purchases(transactions, file_hash, period)
         kept = set(ids.values())
-        unknown = _with_unknown_dates(conn, meta.institution, meta.account_name)
-        unknown.pop(file_hash, None)
-        if unknown and saved_statement(conn, file_hash) is None:
-            raise ParseError(f"Read {next(iter(unknown.values()))} again first, then add this file.")
         known = [
             purchase
-            for transaction_id, (purchase, files) in _exported(conn, meta.institution, meta.account_name).items()
-            if files != [file_hash] and transaction_id not in kept and not unknown.keys() & set(files)
+            for transaction_id, (purchase, files) in _exported(conn, account.id).items()
+            if files != [file_hash] and transaction_id not in kept
         ]
         matches = match([row for row in rows if row.key not in ids], known, answers, _isnt_another_row(rows))
         if matches.questions:
@@ -533,25 +441,19 @@ def save_statement(
 
     statement = saved_statement(conn, file_hash)
     statement_id = statement["id"] if statement else hashlib.sha256(
-        f"{file_hash}:{meta.institution}:{meta.account_name}".encode()
+        f"{file_hash}:{account.institution}:{account.short_name}".encode()
     ).hexdigest()[:16]
-    kind = statement_type_of(conn, meta.institution, meta.account_name)
+    kind = statement_type_of(account)
     numbers = STATEMENT_TYPES[kind].numbers(name.split("/")[-1], meta.account_number_last4) if kind else ()
     _save_source_rows(conn, file_hash, statement_id, parsed, ids, numbers)
-    account = find_account(conn, meta.institution, meta.account_name)
-    for account_name in {txn.account_name for txn in transactions} - {meta.account_name}:
-        named = f"{account.display_name} (savings)" if account and account.display_name else None
-        ensure_account(conn, meta.institution, account_name, display_name=named)
-    ensure_account(conn, meta.institution, meta.account_name)
     _settle(conn, held | taken, file_hash, {ids[index]: txn for index, txn in enumerate(transactions)})
     if is_export(name):
         _remember_different(conn, [(ids[index], known_id) for index, known_id in matches.different])
     conn.execute("DELETE FROM removed_files WHERE file_hash = ?", (file_hash,))
-    conn.execute("DELETE FROM statements WHERE source_file_hash = ? AND id != ?", (file_hash, statement_id))
     conn.execute(
-        "UPDATE source_files SET institution = ?, account_name = ?, parse_status = 'parsed', parsed_at = ?, "
+        "UPDATE source_files SET account_id = ?, parse_status = 'parsed', parsed_at = ?, "
         "parse_error = NULL, enrich_status = 'pending' WHERE file_hash = ?",
-        (meta.institution, meta.account_name, now_iso, file_hash),
+        (account.id, now_iso, file_hash),
     )
     return result
 
@@ -571,8 +473,6 @@ def _save_source_rows(
     statement = {
         "id": statement_id,
         "source_file_hash": file_hash,
-        "institution": meta.institution,
-        "account_name": meta.account_name,
         "account_type": meta.account_type,
         "statement_start_date": day(meta.statement_start_date),
         "statement_end_date": day(meta.statement_end_date),
@@ -609,19 +509,18 @@ def _save_source_rows(
 # --- Merging two transactions ---------------------------------------------------
 
 
-def _merge(conn: sqlite3.Connection, keep: str, drop: str) -> set[frozenset[str]]:
-    """Returns what `keep` now differs from, because `drop` did."""
+def _merge(conn: sqlite3.Connection, keep: str, drop: str) -> None:
+    """`keep` then differs from everything that `drop` did."""
     inherited = {
-        frozenset((keep, other))
+        (keep, other)
         for row in conn.execute(
             "SELECT first_id, second_id FROM different_transactions WHERE ? IN (first_id, second_id)", (drop,)
         )
         for other in set(row) - {keep, drop}
     }
-    _remember_different(conn, map(tuple, inherited))
+    _remember_different(conn, inherited)
     conn.execute("UPDATE raw_transactions SET transaction_id = ? WHERE transaction_id = ?", (keep, drop))
     conn.execute("DELETE FROM transactions WHERE transaction_id = ?", (drop,))
-    return inherited
 
 
 def _choose(
@@ -660,24 +559,19 @@ def move_statement(
     answers = answers or {}
     file = _source_file(conn, file_hash)
     statement = saved_statement(conn, file_hash)
-    old_name = file["account_name"]
+    old = find_account(conn, file["account_id"])
     held, shared = _held_by(conn, file_hash), _shared(conn, file_hash)
-    if file_hash in _unlinked_exports(conn, file["institution"], old_name):
-        raise ParseError("Read this file again first, then change its account.")
-    ensure_account(conn, *target.key)
     conn.execute(
-        "UPDATE source_files SET account_name = ?, enrich_status = 'pending' WHERE file_hash = ?",
-        (target.name, file_hash),
+        "UPDATE source_files SET account_id = ?, enrich_status = 'pending' WHERE file_hash = ?",
+        (target.id, file_hash),
     )
     if statement is None:
         return
-    conn.execute("UPDATE statements SET account_name = ? WHERE source_file_hash = ?", (target.name, file_hash))
 
     links = conn.execute(
         "SELECT id, transaction_id FROM raw_transactions WHERE statement_id = ? ORDER BY id", (statement["id"],)
     ).fetchall()
-    moved = conn.execute("SELECT * FROM statements WHERE id = ?", (statement["id"],)).fetchone()
-    rows = normalize_rows(load_statement(conn, moved))
+    rows = _saved_rows(conn, statement)  # in the new account
     affected = set(shared)
     if is_export(file["relative_path"]):
         if None in rows:
@@ -685,12 +579,9 @@ def move_statement(
         period = (_day(statement["statement_start_date"]), _day(statement["statement_end_date"]))
         purchases = _purchases(rows, file_hash, period)
         isnt_another_row = _isnt_another_row(purchases)
-        exported, unlinked = _exported(conn, *target.key), _unlinked_exports(conn, *target.key)
-        if unknown := _with_unknown_dates(conn, *target.key):
-            raise ParseError(f"Read {next(iter(unknown.values()))} again first, then change this statement's account.")
         known = {
             transaction_id: purchase
-            for transaction_id, (purchase, _) in exported.items()
+            for transaction_id, (purchase, _) in _exported(conn, target.id).items()
             if transaction_id not in held
         }
         ids, different = [link["transaction_id"] for link in links], _different(conn)
@@ -718,9 +609,6 @@ def move_statement(
                 if choice:
                     merges.append(choice)
                     ids[index] = choice[0]
-                    needed = [unlinked[file] for file in exported[twin][1] if file in unlinked]
-                    if choice[1] == twin and needed:
-                        raise ParseError(f"Read {needed[0]} again first, then change this statement's account.")
         if questions:
             raise NeedsAnswers(questions)
         for keep, drop in merges:
@@ -728,15 +616,15 @@ def move_statement(
             affected.add(keep)
 
     # The savings part of a SoFi statement has an account of its own.
-    names = {old_name: target.name, savings_account_name(old_name): savings_account_name(target.name)}
-    for before, after in names.items():
-        changed = conn.execute(
-            "UPDATE transactions SET account_name = ? WHERE institution = ? AND account_name = ? "
+    new_accounts = {old.id: target.id}
+    if any(row is not None and row.account_id != target.id for row in rows):
+        new_accounts[savings_part(conn, old).id] = savings_part(conn, target).id
+    for before, after in new_accounts.items():
+        conn.execute(
+            "UPDATE transactions SET account_id = ? WHERE account_id = ? "
             "AND transaction_id IN (SELECT value FROM json_each(?))",
-            (after, target.institution, before, json.dumps(sorted(held - shared))),
-        ).rowcount
-        if changed:
-            ensure_account(conn, target.institution, after)
+            (after, before, json.dumps(sorted(held - shared))),
+        )
     _settle(conn, affected, file_hash)
     if is_export(file["relative_path"]):
         _remember_different(conn, [(ids[index], known_id) for index, known_id in matches.different])
@@ -778,114 +666,3 @@ def remove_statement(conn: sqlite3.Connection, file_hash: str) -> None:
     _settle(conn, held, file_hash)
     conn.execute("DELETE FROM source_files WHERE file_hash = ?", (file_hash,))
     conn.execute("INSERT OR REPLACE INTO removed_files (file_hash) VALUES (?)", (file_hash,))
-
-
-# --- Repeats from before files were compared ------------------------------------
-
-
-@dataclass
-class Repeats:
-    """Purchases that one account counts twice."""
-
-    institution: str
-    account_name: str
-    files: int
-    merged: list[Purchase]
-    questions: list[Question]
-    unlinked: dict[str, str]  # files that have to be read again before they can be compared
-
-
-def merge_repeats(conn: sqlite3.Connection, answers: Mapping[str, str] | None = None) -> list[Repeats]:
-    """Compare the exports of the accounts that had several before the upgrade, and merge repeats.
-
-    Files added since then take part, because a repeat can be between one of them and an
-    earlier file. What the user said about them is remembered. An account with unanswered
-    questions stays as it is, because each answer can change how the rest is merged.
-    """
-    answers = answers or {}
-    unchecked = [tuple(key) for key in json.loads(get_meta(conn, "unchecked_accounts") or "[]")]
-    results, left = [], []
-    for key in unchecked:
-        conn.execute("SAVEPOINT account")
-        repeats = _merge_repeats_of(conn, key, answers)
-        if repeats.questions:
-            conn.execute("ROLLBACK TO account")
-        conn.execute("RELEASE account")
-        if repeats.questions or repeats.unlinked:
-            left.append(key)
-        if repeats.merged or repeats.questions or repeats.unlinked:
-            results.append(repeats)
-    if left:
-        conn.execute("UPDATE pipeline_meta SET value = ? WHERE key = 'unchecked_accounts'", (json.dumps(left),))
-    else:
-        conn.execute("DELETE FROM pipeline_meta WHERE key = 'unchecked_accounts'")
-    return results
-
-
-def _merge_repeats_of(conn: sqlite3.Connection, key: tuple[str, str], answers: Mapping[str, str]) -> Repeats:
-    unlinked = _unlinked_exports(conn, *key)
-    items, holders = {}, {}
-    for transaction_id, (purchase, files) in _exported(conn, *key).items():
-        if not unlinked.keys() & set(files):
-            items[transaction_id], holders[transaction_id] = purchase, set(files)
-    imported = {transaction_id: position for position, transaction_id in enumerate(items)}
-    files = [
-        row[0] for row in conn.execute(
-            "SELECT source_file_hash FROM statements ORDER BY COALESCE(statement_start_date, ''), imported_at, rowid"
-        ) if any(row[0] in held_by for held_by in holders.values())
-    ]
-    repeats = Repeats(*key, len(files), [], [], unlinked)
-    overridden, different = _overridden(conn), _different(conn)
-
-    # In each file, the transaction that each reference stands for.
-    named = {
-        file: {
-            reference: item.key for item in items.values() if file in holders[item.key] for reference in item.references
-        } for file in files
-    }
-
-    def allowed(row: Purchase, item: Purchase) -> bool:
-        # One file never has the same purchase twice, neither directly nor by its reference.
-        return not holders[row.key] & holders[item.key] and frozenset((row.key, item.key)) not in different and not any(
-            named[file].get(reference, one.key) != one.key
-            for one, other in ((row, item), (item, row))
-            for file in holders[one.key]
-            for reference in other.references
-        )
-
-    compared: set[str] = set()
-    for file in files:
-        rows = [item for item in items.values() if file in holders[item.key] and item.key not in compared]
-        known = [item for item in items.values() if item.key in compared and file not in holders[item.key]]
-        matches = match(rows, known, answers, allowed)
-        repeats.questions += matches.questions
-        _remember_different(conn, matches.different)
-        different |= {frozenset(pair) for pair in matches.different}
-        compared |= {row.key for row in rows}
-        merged: dict[str, tuple[Purchase, Purchase]] = {}
-        for row in rows:
-            if row.key not in matches.pairs:
-                continue
-            twin = items[matches.pairs[row.key]]
-            preferred = min(twin, row, key=lambda item: imported[item.key])
-            choice = _choose(twin, row, preferred, overridden, answers, repeats.questions)
-            if choice is None:
-                continue
-            keep, drop = choice
-            different |= _merge(conn, keep, drop)
-            holders[keep] |= holders.pop(drop)
-            merged[keep] = items[keep], items.pop(drop)
-            compared.discard(drop)
-            repeats.merged.append(row)
-        # One pass for the whole file, because settling reads its statements completely.
-        if merged:
-            _settle(conn, merged)
-        for keep, (kept, dropped) in merged.items():
-            saved = _transaction(conn, keep)
-            items[keep] = _purchase(
-                saved, {*kept.periods, *dropped.periods}, kept.references | dropped.references,
-                {dropped.file: dropped.day, kept.file: kept.day}.get(saved["source_file_hash"]),
-            )
-            for holder in holders[keep]:
-                named[holder] |= dict.fromkeys(items[keep].references, keep)
-    return repeats

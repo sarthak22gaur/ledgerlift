@@ -41,8 +41,6 @@ class TestAmexCSVParser:
         result = self.parser.parse(sample_amex_csv, file_hash)
 
         assert result.parser_name == "amex_credit_csv"
-        assert result.metadata.institution == "amex"
-        assert result.metadata.account_name == "credit"
         assert len(result.raw_transactions) == 6
 
     def test_statement_period(self, sample_amex_csv: Path) -> None:
@@ -114,11 +112,12 @@ class TestAmexNormalization:
     """Test that Amex transactions normalize correctly end-to-end."""
 
     def test_normalize_amex_transactions(self, sample_amex_csv: Path) -> None:
-        from ledgerlift.normalize import normalize_statement
+        from ledgerlift.accounts import Account
+        from ledgerlift.normalize import normalize_rows
 
         parser = AmexCreditCSVParser()
         result = parser.parse(sample_amex_csv, "hash123")
-        normalized = normalize_statement(result)
+        normalized = normalize_rows(result, Account(1, 1, "amex", "credit"))
 
         assert len(normalized) == 6
 

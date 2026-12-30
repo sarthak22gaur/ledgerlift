@@ -93,7 +93,7 @@ def test_statements_and_coverage(client: TestClient) -> None:
     assert len(statements) == 12
     assert all(row["balance_check"]["matches"] and row["transaction_count"] for row in statements)
     coverage = client.get("/api/coverage").json()
-    checking = next(row for row in coverage if row["account_name"] == "checking")
+    checking = next(row for row in coverage if row["account"]["name"] == "Chase Checking")
     assert checking["covered_months"] == ["2025-01", "2025-02", "2025-03"]
     assert checking["missing_months"][0] == "2025-04"
 
