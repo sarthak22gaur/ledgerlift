@@ -216,6 +216,7 @@ def test_reset_db_wipes_and_recreates(tmp_path: Path) -> None:
         "INSERT INTO pipeline_meta(key, value) VALUES ('canary', 'present')"
     )
     conn.commit()
+    conn.close()  # Windows can't delete a file that is open
 
     reset_db(db_file)
 

@@ -56,6 +56,6 @@ The pipeline reads and writes SQLite directly. `store.py` owns the connection, s
 ## Conventions
 
 - pydantic v2 throughout; click commands defined in `cli.py` (`@cli.command()`); rule moves via the `rules` group (`import`, `export-yaml`).
-- Parsers are institution-specific under `parsers/` — add a new module per institution, describe it in `STATEMENT_TYPES` (`parsers/__init__.py`) and add it to `config.py` `SUPPORTED_SOURCES`.
+- Parsers are institution-specific under `parsers/` — add a new module per institution, describe it in `STATEMENT_TYPES` (`parsers/__init__.py`) and add it to `config.py` `SUPPORTED_SOURCES`. `CONTRIBUTING.md` lists every step.
 - Pipeline stages run on a live connection: `run` = scan → parse → enrich → transfers → export; `e2e` prepends intake. `e2e --force` reads every file again. A file that fails keeps its data, the rest still run, and the command ends with an error.
 - Use focused pytest cases for the affected stage. Run `python -m pytest tests/ -q` for changes to shared transaction, storage, or pipeline behavior.

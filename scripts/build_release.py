@@ -1,7 +1,7 @@
 """Build the web interface and, unless --ui-only is given, the files of a release.
 
     python scripts/build_release.py --ui-only   # to run the app from this checkout
-    python scripts/build_release.py             # also dist/*.whl and dist/install.sh
+    python scripts/build_release.py             # also dist/*.whl and its installers
 
 Needs Node.js and npm. The files it writes contain no data: pages load that from the
 running app.
@@ -52,6 +52,23 @@ def build_ui() -> None:
     print(f"Built the web interface in {UI.relative_to(ROOT)}")
 
 
+def write_installers(wheel: Path, version: str) -> list[Path]:
+    """Write the install scripts for exactly this wheel next to it."""
+    installers = []
+    for name in ("install.sh", "install.ps1"):
+        script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        for placeholder, value in {
+            "@TAG@": f"v{version}",
+            "@WHEEL@": wheel.name,
+            "@SHA256@": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        }.items():
+            script = script.replace(placeholder, value)
+        installer = wheel.with_name(name)
+        installer.write_text(script, encoding="utf-8", newline="\n")
+        installers.append(installer)
+    return installers
+
+
 def build_release() -> None:
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     wheel = DIST / f"ledgerlift-{version}-py3-none-any.whl"
@@ -62,16 +79,8 @@ def build_release() -> None:
     if missing:
         sys.exit(f"{wheel.name} is incomplete. Missing: {', '.join(sorted(missing))}")
 
-    script = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
-    for placeholder, value in {
-        "@TAG@": f"v{version}",
-        "@WHEEL@": wheel.name,
-        "@SHA256@": hashlib.sha256(wheel.read_bytes()).hexdigest(),
-    }.items():
-        script = script.replace(placeholder, value)
-    installer = DIST / "install.sh"
-    installer.write_text(script, encoding="utf-8", newline="\n")
-    print(f"\nAttach both files to a GitHub release with the tag v{version}:\n  {wheel}\n  {installer}")
+    files = "\n".join(f"  {path}" for path in (wheel, *write_installers(wheel, version)))
+    print(f"\nAttach these files to a GitHub release with the tag v{version}:\n{files}")
 
 
 if __name__ == "__main__":

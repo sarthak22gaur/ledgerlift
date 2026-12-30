@@ -15,7 +15,9 @@ LedgerLift turns personal PDF and CSV statements into a canonical ledger. The Py
 - `src/ledgerlift/store.py` handles SQLite and vault YAML import/export. `schema.sql` is the DDL, `migrations.py` owns the schema version and upgrades, and `paths.py` resolves every location.
 - `src/ledgerlift/server/` is the app: `__init__.py` launches it, `app.py` has the API routes, `ledgers.py` picks the user's or the sample ledger for each request and backs up, restores or brings over whole ledgers, `worker.py` runs imports and re-enrichment one at a time, `ui.py` serves the built pages, and `addresses.py` checks `Host` and `Origin`. `src/ledgerlift/services/` holds the reads and rule edits behind the API.
 - `apps/dashboard/` uses Next.js 16, React 19, TypeScript, ECharts, shadcn/ui, and Tailwind 4. It is exported as static files, copied to `src/ledgerlift/ui/` (not in git) by `scripts/build_release.py`. Use `dashboard-patterns` for dashboard changes.
-- `scripts/` holds the release build and the installer. `tests/` holds the pytest suite. `agents/` holds the agent sources. `data/` holds runtime data and base rule seeds.
+- `scripts/` holds the release build, the installers (`install.sh` and `install.ps1`, which have to behave the same) and `check_install.py`, which installs a built release without Python, Node.js or uv and works through the app. `tests/` holds the pytest suite, and `tests/statement_files.py` writes made-up statements in every supported format. `agents/` holds the agent sources. `data/` holds runtime data. `src/ledgerlift/resources/` holds the base rule seeds.
+- `README.md` is for people who only use the app. `docs/reference.md` covers the commands, storage and enrichment, and `CONTRIBUTING.md` covers setup, new banks and releases.
+- `.github/workflows/ci.yml` runs the Python tests, the dashboard checks and the install check on macOS, Linux and Windows. Nothing publishes a release by itself.
 
 ## Storage contracts
 
@@ -39,7 +41,10 @@ LedgerLift turns personal PDF and CSV statements into a canonical ledger. The Py
 | Dashboard type-check | `apps/dashboard/` | `npx next typegen && npm run typecheck` |
 | Dashboard lint, build, dev | `apps/dashboard/` | `npm run lint`, `npm run build`, `npm run dev` (port 4005) |
 | App | repo root | `python scripts/build_release.py --ui-only`, then `ledgerlift` |
-| Release files | repo root | `python scripts/build_release.py` writes the wheel and `install.sh` to `dist/` |
+| Release files | repo root | `python scripts/build_release.py` writes the wheel, `install.sh` and `install.ps1` to `dist/` |
+| Install check | repo root | `python scripts/check_install.py` after building the release files. It starts the app on port 8437, or the next free one |
 | Agent sync | repo root | `bash agents/scripts/sync_agents.sh` |
+
+The installed app runs on Python 3.13, and 3.12 is supported too, so don't rely on a newer local Python. Code also has to work on Windows: pass `encoding="utf-8"` for text files, and close files and databases before moving or deleting them.
 
 Use synthetic statement fixtures and temporary SQLite databases for tests. Run live ETL commands only when the task calls for changes to the user's ledger. `ledgerlift e2e --force` rebuilds derived state. Set `LEDGERLIFT_HOME` to a temporary folder and `LEDGERLIFT_DB` and `LEDGERLIFT_VAULT` to empty for manual runs, or they open the user's ledger.

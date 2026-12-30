@@ -1,0 +1,45 @@
+name: Problem or request
+description: Something doesn't work, a statement can't be read, or something is missing
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Never attach a real statement
+        **Issues are public.** Don't attach or paste statements, not even with parts blacked out. The same goes for backups, exports, the log, and screenshots with real transactions, names or account numbers.
+        If an example helps, make one up: `01/05 EXAMPLE SHOP $12.34`.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it about?
+      options:
+        - A statement can't be read, or is read wrongly
+        - A bank that isn't supported
+        - Installing, updating or starting LedgerLift
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the exact message LedgerLift showed. Replace real names, numbers and amounts with made-up ones.
+    validations:
+      required: true
+  - type: input
+    id: bank
+    attributes:
+      label: Bank and kind of account, if it is about a statement
+      placeholder: Chase credit card, PDF
+  - type: input
+    id: system
+    attributes:
+      label: Your system and LedgerLift version
+      description: The version is under Settings, About.
+      placeholder: macOS 26, LedgerLift 0.1.0
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send this
+      options:
+        - label: This report has no real statement, account number, name or transaction in it.
+          required: true

@@ -528,7 +528,7 @@ def test_about(client: TestClient, paths) -> None:
     assert info["version"] == __version__ and info["set_by"] is None and info["replace_blocked"] is None
     assert "no log" in error(client.get("/api/log"))
     paths.logs.mkdir(parents=True)
-    (paths.logs / "ledgerlift.log").write_text("line\n")
+    (paths.logs / "ledgerlift.log").write_bytes(b"line\n")
     assert client.get("/api/log").text == "line\n"
 
 

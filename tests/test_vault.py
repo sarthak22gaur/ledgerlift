@@ -690,6 +690,7 @@ def test_an_interrupted_vault_export_leaves_complete_files(vault: Path, monkeypa
     former = {file: (file.read_bytes(), file.stat().st_mtime_ns, file.stat().st_ino) for file in files}
     merchants, categories = vault / "merchants.yaml", vault / "categories.yaml"
     merchants.chmod(0o600)
+    mode = merchants.stat().st_mode  # Windows only knows read-only or not
 
     def current() -> dict:
         return {file: (file.read_bytes(), file.stat().st_mtime_ns, file.stat().st_ino) for file in files}
@@ -710,7 +711,7 @@ def test_an_interrupted_vault_export_leaves_complete_files(vault: Path, monkeypa
         patch.setattr(store.os, "replace", stop_at_categories)
         with pytest.raises(KeyboardInterrupt):
             store._write_vault_yamls(conn, vault)
-    assert "Renamed" in merchants.read_text() and merchants.stat().st_mode & 0o777 == 0o600
+    assert "Renamed" in merchants.read_text() and merchants.stat().st_mode == mode
     assert categories.read_bytes() == former[categories][0]
 
     store._write_vault_yamls(conn, vault)

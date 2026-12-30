@@ -69,6 +69,9 @@ def cli(ctx: click.Context, verbose: bool, quiet: bool) -> None:
     """
     from ledgerlift.backup import recover_interrupted_swap
 
+    if hasattr(sys.stdout, "reconfigure"):
+        # On Windows, output sent to a file or another command can lack characters we print.
+        sys.stdout.reconfigure(errors="replace")
     paths = resolve_paths()
     try:
         recover_interrupted_swap(paths)  # before setup_logging creates folders

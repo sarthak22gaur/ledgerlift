@@ -107,7 +107,7 @@ def safe_name(name: str) -> str:
 
 def check_first_bytes(name: str, start: bytes) -> None:
     """Refuse a file whose contents can't be what its name says."""
-    suffix = Path(name).suffix.lower()
+    suffix = Path(safe_name(name)).suffix  # the name it gets, or one like "...pdf" would lose its ending
     if suffix not in (".pdf", ".csv"):
         raise NotPossible("LedgerLift reads PDF and CSV files.")
     if suffix == ".pdf" and b"%PDF-" not in start[:1024]:

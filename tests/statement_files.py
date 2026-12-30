@@ -58,6 +58,14 @@ def _money(value: float) -> str:
     return f"{value:,.2f}"
 
 
+def _signed(value: float) -> str:
+    return f"{'-' if value < 0 else ''}${_money(abs(value))}"
+
+
+def _day(day: date) -> str:
+    return f"{day:%b} {day.day}, {day.year}"
+
+
 def chase_card(
     folder: Path, last4: str, period: tuple[date, date], rows: Iterable[Row],
     beginning: float = 100.0, off_by: float = 0, name: str | None = None,
@@ -110,6 +118,89 @@ def chase_checking(
         ]
     text += [f"Ending Balance ${_money(ending)}", "*end*transaction detail"]
     return write_pdf(folder / f"{end:%Y%m%d}-statements-{last4}-.pdf", "\n".join(text))
+
+
+def capital_one(
+    folder: Path, last4: str, period: tuple[date, date], rows: Iterable[Row], beginning: float = 50.0
+) -> Path:
+    """A Capital One credit card statement."""
+    rows = list(rows)
+    start, end = period
+    text = [
+        f"Venture X Card | Visa Infinite ending in {last4}",
+        f"{_day(start)} - {_day(end)} | {(end - start).days + 1} days in Billing Cycle",
+        f"Previous Balance ${_money(beginning)}",
+        f"New Balance ${_money(beginning + sum(row[2] for row in rows))}",
+        f"JANE EXAMPLE #{last4}: Payments, Credits and Adjustments",
+        *(f"{day:%b} {day.day} {day:%b} {day.day} {name} - ${_money(-amount)}" for day, name, amount in rows if amount < 0),
+        f"JANE EXAMPLE #{last4}: Transactions",
+        *(f"{day:%b} {day.day} {day:%b} {day.day} {name} ${_money(amount)}" for day, name, amount in rows if amount >= 0),
+    ]
+    return write_pdf(folder / f"Statement_{end:%m%Y}_{last4}.pdf", "\n".join(text))
+
+
+def deserve(folder: Path, last4: str, period: tuple[date, date], rows: Iterable[Row], beginning: float = 30.0) -> Path:
+    """A Deserve credit card statement."""
+    rows = list(rows)
+    start, end = period
+    text = [
+        "Deserve EDU",
+        f"Account Number: 900000050080{last4}",
+        f"Statement Period: {start:%m/%d/%y} to {end:%m/%d/%y}",
+        f"Previous Balance ${_money(beginning)}",
+        f"New Balance ${_money(beginning + sum(row[2] for row in rows))}",
+        "Payments and Credits",
+        *(
+            f"{1000000000 + n} {day:%m/%d/%y} {day:%m/%d/%y} {name} (${_money(-amount)})"
+            for n, (day, name, amount) in enumerate(rows) if amount < 0
+        ),
+        "New Charges",
+        *(
+            f"{last4} {1000000000 + n} {day:%m/%d/%y} {day:%m/%d/%y} {name} ${_money(amount)}"
+            for n, (day, name, amount) in enumerate(rows) if amount >= 0
+        ),
+    ]
+    return write_pdf(folder / f"{end:%B_%Y}_STATEMENT.pdf", "\n".join(text))
+
+
+def sofi(folder: Path, name: str, period: tuple[date, date], checking: Iterable[Row], savings: Iterable[Row]) -> Path:
+    """A SoFi statement of two accounts. In this and the next two, money out has a negative amount."""
+    start, end = period
+    text = ["SoFi Bank, N.A.", f"Monthly Statement Period {_day(start)} - {_day(end)}"]
+    for title, last4, rows in (("Checking", "4567", checking), ("Savings", "8901", savings)):
+        text.append(f"{title} Account - {last4}")
+        text += [f"{_day(day)} {name_} {_signed(amount)} $500.00" for day, name_, amount in rows]
+    return write_pdf(folder / name, "\n".join(text))
+
+
+def wealthfront_cash(folder: Path, period: tuple[date, date], rows: Iterable[Row], beginning: float = 100.0) -> Path:
+    """A Wealthfront cash account statement."""
+    rows = list(rows)
+    start, end = period
+    text = [
+        f"Individual Cash Account | {start:%B} {start.day} - {end.day}, {end.year}",
+        "Wealthfront: 8W000TEST",
+        f"Starting Balance ${_money(beginning)}",
+        f"Ending Balance ${_money(beginning + sum(row[2] for row in rows))}",
+        "Deposits/Credits to Wealthfront Brokerage",
+        *(f"{day:%m/%d/%Y} {name} Received -- {_signed(amount)}" for day, name, amount in rows if amount >= 0),
+        "Withdrawals/Debits from Wealthfront Brokerage",
+        *(f"{day:%m/%d/%Y} {name} Disbursed -- {_signed(amount)}" for day, name, amount in rows if amount < 0),
+    ]
+    return write_pdf(folder / f"STATEMENT_{end:%Y-%m}_example.pdf", "\n".join(text))
+
+
+def green_dot(folder: Path, period: tuple[date, date], rows: Iterable[Row]) -> Path:
+    """A Wealthfront statement from Green Dot Bank."""
+    start, end = period
+    text = [
+        "Green Dot Bank",
+        "Account Number 0000-0000-0000-12",
+        f"STATEMENT PERIOD {start:%b. %d, %Y} to {end:%b. %d, %Y}",
+        "TRANSACTIONS",
+        *(f"{day:%m/%d/%Y} {name} {'-' if amount < 0 else '+'} ${_money(abs(amount))}" for day, name, amount in rows),
+    ]
+    return write_pdf(folder / f"GREEN_DOT_STATEMENT_{end:%Y-%m}_example.pdf", "\n".join(text))
 
 
 def amex(folder: Path, name: str, rows: Iterable[Row]) -> Path:
