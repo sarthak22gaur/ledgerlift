@@ -17,7 +17,7 @@ LedgerLift turns personal PDF and CSV statements into a canonical ledger. The Py
 - `apps/dashboard/` uses Next.js 16, React 19, TypeScript, ECharts, shadcn/ui, and Tailwind 4. It is exported as static files, copied to `src/ledgerlift/ui/` (not in git) by `scripts/build_release.py`. Use `dashboard-patterns` for dashboard changes.
 - `scripts/` holds the release build, the installers (`install.sh` and `install.ps1`, which have to behave the same) and `check_install.py`, which installs a built release without Python, Node.js or uv and works through the app. `tests/` holds the pytest suite, and `tests/statement_files.py` writes made-up statements in every supported format. `agents/` holds the agent sources. `data/` holds runtime data. `src/ledgerlift/resources/` holds the base rule seeds.
 - `README.md` is for people who only use the app. `docs/reference.md` covers the commands, storage and enrichment, and `CONTRIBUTING.md` covers setup, new banks and releases.
-- `.github/workflows/ci.yml` runs the Python tests, the dashboard checks and the install check on macOS, Linux and Windows. Nothing publishes a release by itself.
+- `.github/workflows/ci.yml` runs the Python tests, the dashboard checks and the install check on one chosen system, only when started by hand. Nothing publishes a release by itself.
 
 ## Storage contracts
 
