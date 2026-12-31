@@ -36,9 +36,8 @@ def _send(app: App, method: str, path: str, body=None, status: int = 200):
 
 def _household(app: App, *others: str) -> list[int]:
     """Call the first person Pat, and add the others."""
-    first, *rest = others or ("Sam",)
-    _send(app, "POST", "/people", {"name": first, "first_name": "Pat"})
-    for name in rest:
+    _send(app, "PATCH", "/people/1", {"name": "Pat"})
+    for name in others or ("Sam",):
         _send(app, "POST", "/people", {"name": name})
     return [person["id"] for person in _send(app, "GET", "/people")]
 
@@ -214,7 +213,8 @@ def test_an_accounts_file_never_separates_the_parts_of_a_statement(tmp_db, tmp_p
 def owned(tmp_db):
     """A ledger of Pat and Sam."""
     _, conn = tmp_db
-    sam = people.add_person(conn, NewPerson(name="Sam", first_name="Pat"))
+    sam = people.add_person(conn, NewPerson(name="Sam"))
+    people.change_person(conn, 1, people.PersonChange(name="Pat"))
     return conn, Owner(1), Owner(sam)
 
 

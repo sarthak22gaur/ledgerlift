@@ -73,22 +73,21 @@ function NameField({ label, value, onChange }: { label: string; value: string; o
   return (
     <div>
       <label htmlFor={id} className="mb-1 block text-xs font-medium text-muted-foreground">{label}</label>
-      <Input id={id} value={value} maxLength={60} autoComplete="off" onChange={(event) => onChange(event.target.value)} />
+      <Input id={id} value={value} maxLength={60} autoComplete="off" data-1p-ignore onChange={(event) => onChange(event.target.value)} />
     </div>
   );
 }
 
 /** Add someone. The second person also gets the question whose the accounts so far are. */
 export function AddPersonDialog({ people, onClose }: { people: Person[]; onClose: () => void }) {
-  const [first] = useState(people.length === 1 ? people[0] : null); // who was alone until now
-  const [firstName, setFirstName] = useState(first && first.name !== "Me" ? first.name : "");
+  const [first] = useState(people.length === 1); // the first to join the person who was alone
   const [name, setName] = useState("");
   const [asked, setAsked] = useState<{ people: Person[]; accounts: Account[] } | null>(null);
   const [owners, setOwners] = useState<Map<number, Owner>>(new Map());
   const change = useChange();
 
   async function add() {
-    const listed = await postJson<Person[]>("/api/people", { name, ...(first ? { first_name: firstName } : {}) });
+    const listed = await postJson<Person[]>("/api/people", { name });
     const accounts = first ? (await request<AccountsData>("/api/rules/accounts")).accounts.filter((account) => !account.savings_of) : [];
     if (accounts.length) setAsked({ people: listed, accounts });
     else onClose();
@@ -125,10 +124,9 @@ export function AddPersonDialog({ people, onClose }: { people: Person[]; onClose
     <FormDialog
       title="Add someone" submitLabel="Add" change={change} onSubmit={add} onClose={onClose}
       description={first ? "Then you can say which accounts are yours, theirs or shared." : undefined}
-      ready={!!name.trim() && (!first || !!firstName.trim())}
+      ready={!!name.trim()}
     >
-      {first && <NameField label="Your name" value={firstName} onChange={setFirstName} />}
-      <NameField label={first ? "The other person's name" : "Name"} value={name} onChange={setName} />
+      <NameField label="Name" value={name} onChange={setName} />
     </FormDialog>
   );
 }

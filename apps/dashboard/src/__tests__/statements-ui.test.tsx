@@ -223,27 +223,26 @@ describe("the accounts page", () => {
   });
 });
 
-it("asks for both names and then whose the accounts are when a second person is added", async () => {
+it("asks only for the new name and then whose the accounts are when a second person is added", async () => {
   people = [person(1, "Me")];
   answer = ({ method, path }) => {
-    if (method === "POST") people = [person(1, "Pat"), person(2, "Sam")];
+    if (method === "POST") people = [person(1, "Me"), person(2, "Sam")];
     return Response.json(path === "/api/rules/accounts" ? { accounts: [{ ...myCard, numbers: [], statements: 1 }], kinds: [] } : people);
   };
   await mount(<PeoplePage />);
   expect(container.textContent).not.toContain("Remove");
   await click("Add someone");
-  for (const [index, name] of ["Pat", "Sam"].entries()) {
-    const input = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input')[index];
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, name);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  }
+  const inputs = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input');
+  expect(inputs).toHaveLength(1);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(inputs[0], "Sam");
+    inputs[0].dispatchEvent(new Event("input", { bubbles: true }));
+  });
   const submit = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Add")!;
   await act(async () => { submit.click(); });
-  expect(calls).toEqual([{ method: "POST", path: "/api/people", body: { name: "Sam", first_name: "Pat" } }]);
+  expect(calls).toEqual([{ method: "POST", path: "/api/people", body: { name: "Sam" } }]);
   expect(document.body.textContent).toContain("Whose are these accounts?");
-  expect(document.querySelector('[aria-label="Owner of My card"]')?.textContent).toContain("Pat");
+  expect(document.querySelector('[aria-label="Owner of My card"]')?.textContent).toContain("Me");
   await click("Later");
   expect(document.body.textContent).not.toContain("Whose are these accounts?");
   expect(container.textContent).toContain("Sam");

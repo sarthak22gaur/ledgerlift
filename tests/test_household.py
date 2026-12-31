@@ -405,7 +405,8 @@ def _pairs(app: App) -> set[tuple[str, ...]]:
 
 @pytest.fixture
 def couple(app: App) -> tuple[App, int, int]:
-    app.client.post("/api/people", content=json.dumps({"name": "Sam", "first_name": "Pat"}))
+    app.client.patch("/api/people/1", content=json.dumps({"name": "Pat"}))
+    app.client.post("/api/people", content=json.dumps({"name": "Sam"}))
     app.wait()
     pat, sam = (person["id"] for person in app.client.get("/api/people").json())
     return app, pat, sam

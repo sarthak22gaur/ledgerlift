@@ -33,7 +33,6 @@ class NewPerson(BaseModel):
     model_config = ConfigDict(strict=True)
 
     name: Name
-    first_name: Name | None = None  # what to call the person who was alone until now
 
 
 class PersonChange(BaseModel):
@@ -111,11 +110,6 @@ def _rename(conn: sqlite3.Connection, person_id: int, name: str) -> None:
 def add_person(conn: sqlite3.Connection, entry: NewPerson) -> int:
     """Add someone, without any account. Returns their ID."""
     with transaction(conn):
-        if entry.first_name is not None:
-            person = accounts.only_person(conn)
-            if person is None:
-                raise NotPossible("Someone else was added meanwhile. Please look at the list again.")
-            _rename(conn, person, entry.first_name)
         _check_free(conn, entry.name)
         person_id = conn.execute("INSERT INTO people (name) VALUES (?)", (entry.name,)).lastrowid
         mark_transfers_pending(conn)
